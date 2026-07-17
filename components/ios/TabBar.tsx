@@ -14,6 +14,8 @@ const TABS = [
 
 export function TabBar() {
   const pathname = usePathname();
+  // inside a conversation the composer owns the bottom edge (like iMessage)
+  if (/^\/chat\/.+/.test(pathname)) return null;
   return (
     <nav className="ios-material fixed inset-x-0 bottom-0 z-40 border-t border-separator/60">
       <div className="mx-auto flex max-w-lg items-stretch justify-around pb-[max(env(safe-area-inset-bottom),8px)] pt-1.5">

@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useState } from "react";
+import { use, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { NavHeader } from "@/components/ios/NavHeader";
@@ -26,7 +26,8 @@ export default function B2BVenuePage({
   const { id } = use(params);
   const supabase = supabaseBrowser();
   const qc = useQueryClient();
-  const [prices, setPrices] = useState<Record<string, string>>({});
+  // user edits overlay the loaded prices — no state sync needed
+  const [priceEdits, setPriceEdits] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -69,18 +70,15 @@ export default function B2BVenuePage({
     },
   });
 
-  useEffect(() => {
-    if (currentPrices) {
-      setPrices(
-        Object.fromEntries(
-          currentPrices.map((p) => [
-            p.item,
-            (p.price_cents / 100).toFixed(2).replace(".", ","),
-          ])
-        )
-      );
-    }
-  }, [currentPrices]);
+  const prices: Record<string, string> = {
+    ...Object.fromEntries(
+      (currentPrices ?? []).map((p) => [
+        p.item,
+        (p.price_cents / 100).toFixed(2).replace(".", ","),
+      ])
+    ),
+    ...priceEdits,
+  };
 
   async function savePrices() {
     setBusy(true);
@@ -157,7 +155,7 @@ export default function B2BVenuePage({
                   placeholder="–,––"
                   value={prices[item.id] ?? ""}
                   onChange={(e) =>
-                    setPrices((p) => ({ ...p, [item.id]: e.target.value }))
+                    setPriceEdits((p) => ({ ...p, [item.id]: e.target.value }))
                   }
                   className="flex-1 text-right"
                 />

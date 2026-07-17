@@ -25,10 +25,10 @@ function sunHits(
   horizonElevationDeg: number
 ): boolean {
   const pos = SunCalc.getPosition(date, lat, lng);
-  const elevationDeg = (pos.altitude * 180) / Math.PI;
+  // suncalc v2 already returns degrees: altitude above horizon, azimuth compass-based (0 = N)
+  const elevationDeg = pos.altitude;
   if (elevationDeg <= horizonElevationDeg) return false;
-  // suncalc azimuth: 0 = south, positive westwards → convert to compass (0 = north)
-  const compass = ((pos.azimuth * 180) / Math.PI + 180 + 360) % 360;
+  const compass = ((pos.azimuth % 360) + 360) % 360;
   let diff = Math.abs(compass - terraceAzimuth);
   if (diff > 180) diff = 360 - diff;
   return diff < 90;

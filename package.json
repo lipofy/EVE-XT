@@ -6,7 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "seed": "tsx supabase/seed/seed.ts",
+    "import:osm": "tsx supabase/seed/overpass-import.ts",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test",
+    "test:rls": "docker exec -i supabase_db_EVE-XT psql -U postgres -d postgres -v ON_ERROR_STOP=1 < supabase/tests/rls.sql"
   },
   "dependencies": {
     "@dicebear/collection": "^9.4.2",
@@ -27,12 +32,11 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@playwright/test": "^1.61.1",
+    "@playwright/test": "1.56",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/suncalc": "^1.9.2",
     "eslint": "^9",
     "eslint-config-next": "16.2.10",
     "osmtogeojson": "^3.0.0-beta.5",

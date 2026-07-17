@@ -48,7 +48,7 @@ export function Avatar({
   const svg = useMemo(() => avatarSvg(config, seed), [config, seed]);
   return (
     <span
-      className={`inline-block shrink-0 overflow-hidden rounded-full ${className}`}
+      className={`inline-block shrink-0 overflow-hidden rounded-full [&_svg]:h-full [&_svg]:w-full ${className}`}
       style={{ width: size, height: size }}
       dangerouslySetInnerHTML={{ __html: svg }}
     />

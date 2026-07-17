@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Map, {
   Layer,
   Marker,
@@ -17,6 +17,15 @@ import { VenueSheet } from "@/components/map/VenueSheet";
 
 const MUNICH = { latitude: 48.1374, longitude: 11.5755, zoom: 12.5 };
 const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+
+// venues stay visible even if the tile CDN is unreachable
+const FALLBACK_STYLE = {
+  version: 8 as const,
+  sources: {},
+  layers: [
+    { id: "bg", type: "background" as const, paint: { "background-color": "#e9e5dc" } },
+  ],
+};
 
 export type MapVenue = {
   id: string;
@@ -43,6 +52,16 @@ export function VenueMap() {
   const router = useRouter();
   const mapRef = useRef<MapRef>(null);
   const [selected, setSelected] = useState<MapVenue | null>(null);
+  const [styleFailed, setStyleFailed] = useState(false);
+  const [styleLoaded, setStyleLoaded] = useState(false);
+
+  // if the tile CDN doesn't answer quickly, switch to the offline style so
+  // venue pins are never hostage to an external host
+  useEffect(() => {
+    if (styleLoaded || styleFailed) return;
+    const t = setTimeout(() => setStyleFailed(true), 6000);
+    return () => clearTimeout(t);
+  }, [styleLoaded, styleFailed]);
 
   const { data: venues } = useQuery({
     queryKey: ["map-venues"],
@@ -110,8 +129,14 @@ export function VenueMap() {
       <Map
         ref={mapRef}
         initialViewState={MUNICH}
-        mapStyle={STYLE_URL}
+        mapStyle={styleFailed ? FALLBACK_STYLE : STYLE_URL}
         attributionControl={{ compact: true }}
+        onLoad={() => setStyleLoaded(true)}
+        onError={(e) => {
+          if (!styleFailed && /style|Failed to fetch|AJAXError|405|403/i.test(String(e.error))) {
+            setStyleFailed(true);
+          }
+        }}
         onClick={(e) => {
           const f = mapRef.current?.queryRenderedFeatures(e.point, {
             layers: ["venue-dots", "venue-busy"],

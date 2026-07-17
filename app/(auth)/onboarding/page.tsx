@@ -30,7 +30,7 @@ export default function OnboardingPage() {
   const valid = /^[a-z0-9_]{3,20}$/.test(handle);
 
   useEffect(() => {
-    if (!valid) return setAvailable(null);
+    if (!valid) return;
     const t = setTimeout(async () => {
       const { data } = await supabase
         .from("profiles")
@@ -85,7 +85,10 @@ export default function OnboardingPage() {
             placeholder="spitzname (a–z, 0–9, _)"
             value={handle}
             autoCapitalize="none"
-            onChange={(e) => setHandle(e.target.value.toLowerCase())}
+            onChange={(e) => {
+              setHandle(e.target.value.toLowerCase());
+              setAvailable(null);
+            }}
           />
           {available === true && (
             <Check className="absolute right-3 top-3.5 text-green" size={20} />
