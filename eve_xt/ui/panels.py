@@ -7,9 +7,9 @@ from typing import List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFormLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout,
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -414,16 +414,55 @@ class MeasurePanel(QWidget):
 
 # =====================================================================  Nesting-Vorschau
 class NestPreview(QWidget):
-    def __init__(self):
+    """Kleine Plattenvorschau; Klick öffnet die große Ansicht. Mit zoom=True: Mausrad zoomt, Ziehen verschiebt."""
+    clicked = Signal()
+
+    def __init__(self, zoom: bool = False, limit: int = 5000):
         super().__init__()
         self.res: Optional[NestResult] = None
         self.plate = (300.0, 200.0)
         self.margin = 5.0
+        self.zoomable, self.limit = zoom, limit
+        self.z, self.off, self._drag = 1.0, QPointF(0, 0), None
         self.setMinimumHeight(130)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        if not zoom:
+            self.setCursor(Qt.PointingHandCursor)
+            self.setToolTip("Klicken für große Ansicht und Export")
 
     def set_result(self, res, plate, margin):
         self.res, self.plate, self.margin = res, plate, margin
+        self.update()
+
+    def mousePressEvent(self, e):
+        if self.zoomable:
+            self._drag = e.position()
+        elif e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None:
+            self.off += e.position() - self._drag
+            self._drag = e.position()
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+
+    def mouseDoubleClickEvent(self, e):
+        if self.zoomable:
+            self.z, self.off = 1.0, QPointF(0, 0)
+            self.update()
+
+    def wheelEvent(self, e):
+        if not self.zoomable:
+            return super().wheelEvent(e)
+        f = 1.25 if e.angleDelta().y() > 0 else 0.8
+        nz = min(200.0, max(1.0, self.z * f))
+        f = nz / self.z
+        c = QPointF(self.width() / 2, self.height() / 2)
+        self.off = (self.off + c - e.position()) * f + e.position() - c   # Punkt unter der Maus bleibt
+        self.z = nz
         self.update()
 
     def paintEvent(self, e):
@@ -434,8 +473,9 @@ class NestPreview(QWidget):
             return
         c = theme.c
         r = self.rect().adjusted(4, 4, -4, -4)
-        s = min(r.width() / W, r.height() / H)
-        qp.translate(r.x() + (r.width() - W * s) / 2, r.y() + (r.height() - H * s) / 2 + H * s)
+        s = min(r.width() / W, r.height() / H) * self.z
+        qp.translate(r.x() + (r.width() - W * s) / 2 + self.off.x(),
+                     r.y() + (r.height() - H * s) / 2 + H * s + self.off.y())
         qp.scale(s, -s)
         qp.setPen(QPen(QColor(c["border"]), 0))
         qp.setBrush(QColor(c["alt"]))
@@ -451,14 +491,56 @@ class NestPreview(QWidget):
             path = QPainterPath()
             for g in getattr(shape, "geoms", [shape]):
                 if g.geom_type == "Polygon":
-                    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in g.exterior.coords]))
-                    path.closeSubpath()
-            for x, y in positions[:max(0, 5000 - drawn)]:
+                    for ring in [g.exterior] + list(g.interiors):
+                        path.addPolygon(QPolygonF([QPointF(x, y) for x, y in ring.coords]))
+                        path.closeSubpath()
+            for x, y in positions[:max(0, self.limit - drawn)]:
                 qp.save()
                 qp.translate(self.margin + x, self.margin + y)
                 qp.drawPath(path)
                 qp.restore()
             drawn += len(positions)
+
+
+class NestDialog(QDialog):
+    """Große Ansicht der Plattenbelegung mit Export (DXF, CAD, PDF, EPS, PS)."""
+
+    def __init__(self, parent, res, plate, margin, last_dir=""):
+        super().__init__(parent)
+        self.res, self.plate, self.margin, self.last_dir = res, plate, margin, last_dir
+        self.setWindowTitle(f"Plattenbelegung {fmt(plate[0], 3)} × {fmt(plate[1], 3)} mm")
+        self.resize(1100, 780)
+        lay = QVBoxLayout(self)
+        info = QLabel(res.describe() + "\nMausrad: zoomen · Ziehen: verschieben · Doppelklick: alles zeigen")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        view = NestPreview(zoom=True, limit=10 ** 9)
+        view.set_result(res, plate, margin)
+        lay.addWidget(view, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        exp = QPushButton("Exportieren …")
+        exp.clicked.connect(self.export)
+        close = QPushButton("Schließen")
+        close.clicked.connect(self.accept)
+        row.addWidget(exp)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+    def export(self):
+        from ..core.nest_export import EXPORT_FILTER, export
+        start = os.path.join(self.last_dir, f"Belegung_{self.plate[0]:g}x{self.plate[1]:g}.dxf")
+        fn, flt = QFileDialog.getSaveFileName(self, "Plattenbelegung exportieren", start, EXPORT_FILTER)
+        if not fn:
+            return
+        if not os.path.splitext(fn)[1]:
+            fn += "." + re.search(r"\*\.(\w+)", flt).group(1)
+        try:
+            n = export(fn, self.res, self.plate, self.margin)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Export", f"Export fehlgeschlagen:\n{e}")
+            return
+        QMessageBox.information(self, "Export", f"{n} Teile exportiert:\n{fn}")
 
 
 # =====================================================================  Kalkulation
@@ -523,6 +605,7 @@ class CalcPanel(QWidget):
         self.nest_hint.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.nest_hint.linkActivated.connect(self._take_hint)
         self.preview = c.add(NestPreview())
+        self.preview.clicked.connect(self._open_nest)
         lay.addWidget(c)
 
         # Preis
@@ -787,6 +870,14 @@ class CalcPanel(QWidget):
             self._busy = False
         if not self._busy:
             self.nestChanged.emit()
+
+    def _open_nest(self):
+        res = self.preview.res
+        if not res or not res.count:
+            return
+        w = self.window()
+        d = w._last_dir() if hasattr(w, "_last_dir") else ""
+        NestDialog(self.window(), res, self.preview.plate, self.preview.margin, d).exec()
 
     def set_nest(self, res: Optional[NestResult]):
         self.nest_hint.setVisible(False)

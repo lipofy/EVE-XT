@@ -85,6 +85,8 @@ Das Logo liegt nur lokal und gehört nicht ins Repository.
 **Schachtelung (ab 0.5.0):** Die Platte wird rekursiv in Blöcke geteilt; jeder Block bekommt das beste Muster
 (gedreht, versetzt, gemischt). Unregelmäßige Teile (Dreiecke, L-Formen …) werden zusätzlich als Paare
 (ein Teil um 180° gedreht) ineinander geschoben, wenn das mehr Teile ergibt.
+Klick auf die Plattenvorschau öffnet die große Ansicht (Mausrad zoomt, Ziehen verschiebt) mit Export der
+Belegung 1:1 in mm als DXF, CAD (DXF-Inhalt), PDF, EPS oder PS.
 
 **Darstellung:** Hell, Dunkel oder wie Windows – oben rechts unter *Darstellung*.
 
