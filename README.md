@@ -31,13 +31,22 @@ sind. DWG geht nicht – bitte im CAD als DXF exportieren.
 2. Rechts unter **Messen** steht sofort die **Schnittlänge gesamt** und die Liste **gleicher Elemente**
    (z.B. „4× Kreis Ø 6,14“). Zeile anklicken = diese Elemente werden in der Zeichnung markiert.
 3. **Werkzeugpalette** links:
-   - **Markieren** (V): Element anklicken, mit **Shift** weitere dazu – die Längen werden addiert.
-     Beim Überfahren stehen Länge, Ø und Radius direkt am Mauszeiger. **Entf** löscht die Markierten.
-     Alt+Klick = nur ein Einzelelement statt der ganzen Kontur. Rahmen ziehen = alles darin.
-   - **Löschen** (E): Was man anklickt, ist weg. Rahmen ziehen = alles darin weg.
-   - **Verschieben** (H) · **Rückgängig** (Strg+Z) · **Wiederholen** (Strg+Y) · **Alles zeigen** (F) ·
-     **Kalibrieren** (Maßstab über ein bekanntes Maß, bei Kreisen direkt per Durchmesser).
-4. Ansicht: **Mausrad = Zoom**, **Mausrad gedrückt halten und ziehen = verschieben**.
+   - **Markieren** (V): Element anklicken (wird sofort orange), mit **Shift** weitere dazu – die Längen
+     werden addiert. Beim Überfahren stehen Länge, Ø und Radius direkt am Mauszeiger. **Entf** löscht die
+     Markierten. Alt+Klick = nur ein Einzelelement statt der ganzen Kontur. Rahmen ziehen = alles darin.
+   - **Löschen** (E): Der Mauszeiger wird zum Quadrat – was man anklickt oder überstreicht, ist sofort weg.
+   - **Verschieben** (H) · **Rückgängig** (Strg+Z) · **Wiederholen** (Strg+Y) · **Alles zeigen** (F).
+     Rückgängig/Wiederholen gibt es auch als Schaltflächen oben.
+4. Ansicht: **Mausrad = Zoom**, **Mausrad gedrückt halten und ziehen = verschieben**. Lineale oben und
+   links zeigen echte mm; die linke obere Ecke der Zeichnung ist 0/0.
+5. **Rechtsklick** auf eine Kontur: *Ist Materialkontur* (wird nicht geschnitten; die Platte kommt dann aus
+   der Zeichnung), *Ist Außenkontur*, *Ist Innenkontur*, *Nicht schneiden*, *Doch schneiden*,
+   *Automatisch erkennen lassen*. Ein Rechteck, das genau einem Plattenformat entspricht, gilt automatisch
+   als Materialkontur.
+6. **Beschriftung** (z.B. „12 mm“ als Kurven gezeichnet) erkennt das Programm und schneidet sie nicht.
+   Erkannte Zeichen erscheinen hellgrau, bleiben anklickbar und lassen sich löschen oder per Rechtsklick
+   *Doch schneiden*. Abschaltbar unter *Zeichnung, Layer & Hinweise*. Zeichen über 15 mm Höhe gelten als
+   gewollte Schnittkontur.
 
 PDF, AI und EPS enthalten keinen sicheren Maßstab: oben erscheint dann ein gelber Hinweis mit dem
 Außenmaß – mit *Maßstab stimmt* bestätigen oder *Kalibrieren*.
@@ -46,8 +55,14 @@ Außenmaß – mit *Maßstab stimmt* bestätigen oder *Kalibrieren*.
 
 Rechts oben auf **Kalkulation** umschalten:
 - Material und Stärke wählen → Vorschub, Gas und Druck kommen aus der Parameterliste.
-- Platte wählen → *Stück pro Platte* wird automatisch berechnet (Raster oder versetzte Reihen).
+- Platte wählen → *Stück pro Platte* wird automatisch berechnet. Geprüft werden Raster und versetzte
+  Reihen bzw. Spalten, 0°/90° (schräg gezeichnete Teile werden gerade gestellt), verschiedene Versätze,
+  und freie Reststreifen am Rand werden mit gedrehten Teilen aufgefüllt. Brächte ein kleinerer Abstand
+  zwischen den Teilen mehr Stück, erscheint ein Tipp mit *Übernehmen*.
+  Kein echtes Freiform-Nesting (beliebige Winkel, Teile ineinander) – das bleibt Aufgabe der CAM-Software.
 - Einkauf je Platte und Faktor eintragen → unten steht der **Preis pro Stück**.
+- Neue Plattenformate unter *Einstellungen*: „200x200“ eintippen + Enter → wird zu „200 × 200“, Breite
+  und Höhe füllen sich selbst. Reihenfolge per Ziehen änderbar.
 - **Ein- und Auslegen (Taktzeit)**: Zeit je Platte, um die Rohplatte einzulegen und nach dem Schneiden
   samt aller Teile herauszunehmen.
 - **Nachbearbeitung** läuft während des Schneidens der nächsten Platte: berechnet wird nur die Zeit,

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from typing import List, Optional
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
                                QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
@@ -16,10 +17,11 @@ from .. import __version__
 from ..core import params as P
 from ..core.calc import CalcInput, GroupInput, calculate
 from ..core.importers import FILE_FILTER, load_drawing
-from ..core.nesting import nest
-from ..core.project import GROUP_COLORS, CutGroup, Project
+from ..core.nesting import gap_hint, nest
+from ..core.project import (G_INNER, G_MATERIAL, G_OUTER, G_SKIP, GROUP_COLORS, CutGroup,
+                            Project)
 from ..core.scale import scale_label
-from .canvas import DELETE, PAN, SELECT, DrawingView
+from .canvas import DELETE, PAN, SELECT, CanvasArea, DrawingView
 from .dialogs import CalibrateDialog, ParamsDialog, SettingsDialog
 from .icons import icon
 from .panels import SidePanel
@@ -39,11 +41,17 @@ HELP = """<h3>Schnelles Messen</h3>
 <li><b>Markieren</b> (V): Element anklicken – mit <b>Shift</b> weitere dazu. Die Längen der markierten
 Elemente werden addiert. Beim Überfahren mit der Maus stehen Länge, Ø und Radius direkt am Mauszeiger.
 <b>Entf</b> löscht die Markierten. Alt+Klick = nur ein Einzelelement statt der ganzen Kontur.</li>
-<li><b>Löschen</b> (E): Was man anklickt, ist weg. Rahmen ziehen = alles darin weg.</li>
-<li><b>Rückgängig</b> Strg+Z · <b>Wiederholen</b> Strg+Y.</li>
+<li><b>Löschen</b> (E, Papierkorb): Der Mauszeiger wird zum Quadrat – was man anklickt, ist sofort weg.
+Mit gedrückter Maustaste darüberwischen = alles Überfahrene weg. Alt = nur ein Einzelelement.</li>
+<li><b>Rechtsklick</b> auf markierte Elemente: Ist Materialkontur / Außenkontur / Innenkontur,
+Nicht schneiden, „Doch schneiden“ für ausgeblendete Flächen und Schrift.</li>
+<li><b>Rückgängig</b> und <b>Wiederholen</b>: Schaltflächen oben (oder Strg+Z / Strg+Y).</li>
 </ol>
 <p><b>Ansicht:</b> Mausrad = Zoom · Mausrad gedrückt halten und ziehen = verschieben ·
-F = alles zeigen.</p>
+F = alles zeigen. Lineale oben/links: Nullpunkt = obere linke Ecke der Zeichnung, Werte in mm.</p>
+<p><b>Materialkontur:</b> Ein Rahmen, der genau einem Plattenformat entspricht, wird automatisch als
+Material erkannt und nicht geschnitten. Sonst: Rahmen markieren → Rechtsklick → „Ist Materialkontur“ –
+dann wird er auch als Plattenmaß verwendet.</p>
 <h3>Kalkulation</h3>
 <p>Oben rechts auf <b>Kalkulation</b> umschalten: Material und Stärke wählen (Vorschub, Gas, Druck kommen
 aus der Parameterliste), Platte wählen – Stück pro Platte wird automatisch berechnet – EK und Faktor
@@ -56,6 +64,7 @@ die länger dauert als das Lasern (abschaltbar).<br>
 
 
 class MainWindow(QMainWindow):
+    _hintReady = Signal(int, object, int)
     def __init__(self):
         super().__init__()
         self.settings = P.load_settings()
@@ -89,7 +98,8 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
         cl.addWidget(self.banner)
-        cl.addWidget(self.view, 1)
+        self.canvas = CanvasArea(self.view)
+        cl.addWidget(self.canvas, 1)
 
         self.side = SidePanel(self.settings)
         self.side.setMinimumWidth(360)
@@ -107,6 +117,9 @@ class MainWindow(QMainWindow):
 
         self.status = QLabel("Bereit.")
         self.statusBar().addWidget(self.status, 1)
+        self.coords = QLabel("")
+        self.coords.setMinimumWidth(190)
+        self.statusBar().addPermanentWidget(self.coords)
 
         self._build_toolbars()
         self.nest_timer = QTimer(self)
@@ -115,6 +128,8 @@ class MainWindow(QMainWindow):
         self.nest_timer.timeout.connect(self._run_nest)
 
         # Signale
+        self._hint_gen = 0
+        self._hintReady.connect(self._show_hint)
         v = self.view
         v.fileDropped.connect(self.open_path)
         v.selectionChanged.connect(self._selection_changed)
@@ -122,6 +137,8 @@ class MainWindow(QMainWindow):
         v.deleteRequested.connect(self.delete_ids)
         v.assignRequested.connect(self._assign)
         v.newGroupRequested.connect(self._new_group)
+        v.forceRequested.connect(self._force)
+        v.mouseMoved.connect(self._mouse_coords)
         m = self.measure
         m.selectContours.connect(self._select_contours)
         m.selectAll.connect(v.select_all)
@@ -180,6 +197,9 @@ class MainWindow(QMainWindow):
         act(top, "save", "Speichern", self.save_project, "Ctrl+S", "Kalkulation speichern")
         act(top, "load", "Laden", self.load_project, "Ctrl+L", "Kalkulation laden")
         act(top, "pdf", "PDF", self.export_report, "Ctrl+P", "PDF-Kalkulationsblatt erstellen")
+        top.addSeparator()
+        self.t_undo = act(top, "undo", "Rückgängig", self.undo, None, "Rückgängig (Strg+Z)")
+        self.t_redo = act(top, "redo", "Wiederholen", self.redo, None, "Wiederholen (Strg+Y)")
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         top.addWidget(spacer)
@@ -229,8 +249,6 @@ class MainWindow(QMainWindow):
         self.addAction(redo2)
         pal.addSeparator()
         act(pal, "fit", "Alles zeigen", self.view.fit, "F")
-        act(pal, "calibrate", "Kalibrieren", self._calibrate, None,
-            "Maßstab kalibrieren – Element mit bekanntem Maß markieren")
         sel_all = QAction(self)
         sel_all.setShortcut(QKeySequence("Ctrl+A"))
         sel_all.triggered.connect(self.view.select_all)
@@ -241,8 +259,8 @@ class MainWindow(QMainWindow):
         {SELECT: self.a_select, DELETE: self.a_delete, PAN: self.a_pan}[tool].setChecked(True)
         self.status.setText({SELECT: "Markieren: Klick = Kontur · Shift+Klick = mehrere · Alt+Klick = "
                                      "Einzelelement · Rahmen ziehen · Entf = löschen",
-                             DELETE: "Löschen: Klick = Kontur weg · Alt+Klick = nur Element · "
-                                     "Rahmen = alles darin weg · Strg+Z = rückgängig",
+                             DELETE: "Löschen (Radiergummi): Klick = sofort weg · gedrückt halten und "
+                                     "darüberwischen = alles Überfahrene weg · Alt = nur Einzelelement",
                              PAN: "Verschieben: ziehen mit linker Maustaste · Mausrad = Zoom"}[tool])
         self.view.setFocus()
 
@@ -263,6 +281,7 @@ class MainWindow(QMainWindow):
         for a in self.theme_group.actions():
             a.setChecked(a.data() == theme.mode)
         self.view.apply_theme()
+        self.canvas.apply_theme()
         self.measure.refresh()
         self.calc.rebuild_groups()
         self.calc._notes()
@@ -302,6 +321,8 @@ class MainWindow(QMainWindow):
             return False
         try:
             p = Project(d, snap_tol=self.settings.snap_tol)
+            p.plate_sizes = [(pf.width, pf.height) for pf in self.settings.plate_formats]
+            p.analyze()
             if project_state:
                 p.apply_dict(project_state)
                 p.analyze()
@@ -319,6 +340,7 @@ class MainWindow(QMainWindow):
                 self.calc.h_custfile.setText(os.path.basename(path))
             self.setWindowTitle(f"{os.path.basename(path)} – {APP}")
             self._update_banner()
+            self._material_plate()
             self._run_nest()
             self.set_tool(SELECT)
             self.status.setText(f"Geladen: {path}")
@@ -329,7 +351,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Rückgängig / Wiederholen
     def _snapshot(self) -> dict:
         p = self.project
-        return dict(deleted=set(p.deleted), assignment=dict(p.assignment),
+        return dict(deleted=set(p.deleted), forced=set(p.forced), assignment=dict(p.assignment),
                     groups=[CutGroup(**vars(g)) for g in p.groups])
 
     def _push_undo(self):
@@ -343,6 +365,7 @@ class MainWindow(QMainWindow):
     def _restore(self, snap: dict):
         p = self.project
         p.deleted = set(snap["deleted"])
+        p.forced = set(snap.get("forced", ()))
         p.assignment = dict(snap["assignment"])
         p.groups = snap["groups"]
         self.view.selected = set()
@@ -366,8 +389,10 @@ class MainWindow(QMainWindow):
         self.status.setText("Wiederhergestellt.")
 
     def _update_undo(self):
-        self.a_undo.setEnabled(bool(self.undo_stack))
-        self.a_redo.setEnabled(bool(self.redo_stack))
+        for a in (self.a_undo, self.t_undo):
+            a.setEnabled(bool(self.undo_stack))
+        for a in (self.a_redo, self.t_redo):
+            a.setEnabled(bool(self.redo_stack))
 
     def delete_ids(self, ids):
         p = self.project
@@ -386,11 +411,12 @@ class MainWindow(QMainWindow):
         if not self.project:
             return
         self.project.analyze()
-        self.view.selected &= set(self.project.active)
+        self.view.selected &= set(self.project.active) | set(self.project.ignored)
         self.view.refresh_styles()
         self.measure.refresh()
         self.calc.update_group_stats()
         self._selection_changed()
+        self._material_plate()
         self.nest_timer.start()
 
     def _options_changed(self):
@@ -426,15 +452,48 @@ class MainWindow(QMainWindow):
         self.nest_timer.start()
 
     def _assign(self, gid: str):
-        if not self.project or not self.view.selected or not gid:
+        p = self.project
+        sel = set(self.view.selected) & set(p.active) if p else set()
+        if not p or not sel:
             return
         self._push_undo()
-        self.project.assign(self.view.selected, gid)
-        g = self.project.group(gid)
-        self.status.setText(f"{len(self.view.selected)} Element(e) → Bereich „{g.name}“")
+        if not gid:
+            for i in sel:
+                p.assignment.pop(i, None)
+            self.status.setText("Automatische Erkennung wiederhergestellt.")
+        else:
+            p.assign(sel, gid)
+            g = p.group(gid)
+            self.status.setText(f"{len(sel)} Element(e) → „{g.name}“")
+        p.assign_roles()
         self._groups_changed()
-        self.side.set_page(1)
-        self.calc.sec_groups.btn.setChecked(True)
+        self._material_plate()
+        if gid and gid not in (G_OUTER, G_INNER, G_SKIP, G_MATERIAL):
+            self.side.set_page(1)
+            self.calc.sec_groups.btn.setChecked(True)
+
+    def _force(self, ids):
+        p = self.project
+        if not p or not ids:
+            return
+        self._push_undo()
+        p.forced |= set(ids)
+        self._reanalyze()
+        self.status.setText(f"{len(ids)} ausgeblendete(s) Element(e) werden jetzt geschnitten – "
+                            "Strg+Z macht es rückgängig.")
+
+    def _mouse_coords(self, sp):
+        p = self.project
+        ext = p.drawing.extents() if p else None
+        if sp is None or not ext:
+            self.coords.setText("")
+            return
+        f = p.scale_factor
+        self.coords.setText(f"X {fmt((sp.x() - ext[0]) * f, 2)}   Y {fmt((ext[3] - sp.y()) * f, 2)} mm")
+
+    def _material_plate(self):
+        p = self.project
+        self.calc.set_material_plate(p.material_size if p else None)
 
     def _new_group(self):
         if not self.project:
@@ -507,25 +566,48 @@ class MainWindow(QMainWindow):
     def _run_nest(self):
         p = self.project
         c = self.calc
+        self._hint_gen += 1
         if not p:
             self.recalc()
             return
+        if p.parts_in_drawing != c.parts.value():
+            p.parts_in_drawing = c.parts.value()
+            p.assign_roles()
+            self.view.refresh_styles()
+            self.measure.refresh()
+            self.calc.update_group_stats()
         outline = p.outline()
         if outline is None:
             c.set_nest(None)
             self.recalc()
             return
         outline = outline.simplify(0.01, preserve_topology=True)
-        w, h = c.plate_size()
+        pw, ph = c.plate_size()
+        margin, gap = c.margin.value(), c.gap.value()
+        kw = dict(rotations=(0.0, 90.0) if c.rot.isChecked() else (0.0,),
+                  offsets=(0.5, 0.25, 1 / 3, 2 / 3, 0.75) if c.stag.isChecked() else ())
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            res = nest(outline, w, h, c.margin.value(), c.gap.value(),
-                       rotations=(0.0, 90.0) if c.rot.isChecked() else (0.0,),
-                       offsets=(0.5, 0.25, 0.333333, 0.75) if c.stag.isChecked() else ())
+            res = nest(outline, pw, ph, margin, gap, **kw)
         finally:
             QApplication.restoreOverrideCursor()
         c.set_nest(res)
         self.recalc()
+        # Tipp „kleinerer Abstand“ im Hintergrund suchen (kann etwas dauern)
+        gen = self._hint_gen
+        if res.count and gap > 1.0:
+            def work():
+                try:
+                    hint = gap_hint(outline, pw, ph, margin, gap, res.count,
+                                    stop=lambda: gen != self._hint_gen, **kw)
+                except Exception:
+                    hint = None
+                self._hintReady.emit(gen, hint, res.count)
+            threading.Thread(target=work, daemon=True).start()
+
+    def _show_hint(self, gen, hint, count):
+        if gen == self._hint_gen:
+            self.calc.show_gap_hint(hint, count)
 
     def _param(self, pid):
         return next((x for x in self.params if x.id == pid), None)
@@ -597,7 +679,9 @@ class MainWindow(QMainWindow):
             self.calc.apply_settings(old, self.settings)
             if self.settings.theme != old.theme:
                 theme.apply(QApplication.instance(), self.settings.theme)
-            if self.project and self.settings.snap_tol != old.snap_tol:
+            if self.project:
+                self.project.plate_sizes = [(pf.width, pf.height) for pf in self.settings.plate_formats]
+            if self.project:
                 self.project.snap_tol = self.settings.snap_tol
                 self._reanalyze()
             self.recalc()

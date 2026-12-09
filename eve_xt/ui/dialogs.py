@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import List, Optional
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QTreeWidget, QTreeWidgetItem, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QMessageBox, QPushButton, QTabWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -18,6 +19,99 @@ from .widgets import buttons, dspin, fmt
 
 
 # =====================================================================
+_DIMS = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:x|×|\*|X|/)\s*(\d+(?:[.,]\d+)?)\s*(?:mm)?\s*$")
+
+
+def _num_de(t: str) -> Optional[float]:
+    t = (t or "").strip().replace(" ", "").replace("mm", "")
+    if not t:
+        return None
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def _n(v: float) -> str:
+    """Maß ohne Tausenderpunkt (sonst würde „1.250“ beim Zurücklesen zu 1,25)."""
+    t = f"{v:.0f}" if abs(v - round(v)) < 1e-9 else f"{v:.2f}".rstrip("0").rstrip(".")
+    return t.replace(".", ",")
+
+
+class PlateList(QTreeWidget):
+    """Plattenformate: Name „B × H“ wird automatisch formatiert, Breite/Höhe ergänzt;
+    Reihenfolge per Drag & Drop."""
+
+    def __init__(self):
+        super().__init__()
+        self.setColumnCount(3)
+        self.setHeaderLabels(["Format", "Breite X [mm]", "Höhe Y [mm]"])
+        self.setRootIsDecorated(False)
+        self.setAlternatingRowColors(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                             | QAbstractItemView.SelectedClicked | QAbstractItemView.AnyKeyPressed)
+        self.header().setSectionResizeMode(QHeaderView.Stretch)
+        self.invisibleRootItem().setFlags(self.invisibleRootItem().flags() | Qt.ItemIsDropEnabled)
+        self._busy = False
+        self.itemChanged.connect(self._changed)
+
+    def add(self, name, w, h) -> QTreeWidgetItem:
+        it = QTreeWidgetItem([str(name), _n(w), _n(h)])
+        it.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
+        for c in (1, 2):
+            it.setTextAlignment(c, Qt.AlignRight | Qt.AlignVCenter)
+        self._busy = True
+        self.addTopLevelItem(it)
+        self._busy = False
+        return it
+
+    def add_new(self):
+        it = self.add("", 0, 0)
+        it.setText(1, "")
+        it.setText(2, "")
+        self.setCurrentItem(it)
+        self.editItem(it, 0)
+
+    def remove_current(self):
+        it = self.currentItem()
+        if it:
+            self.takeTopLevelItem(self.indexOfTopLevelItem(it))
+
+    def _changed(self, it: QTreeWidgetItem, col: int):
+        if self._busy:
+            return
+        self._busy = True
+        try:
+            if col == 0:
+                m = _DIMS.match(it.text(0))
+                if m:
+                    w, h = _num_de(m.group(1)), _num_de(m.group(2))
+                    it.setText(0, f"{_n(w)} × {_n(h)}")
+                    it.setText(1, _n(w))
+                    it.setText(2, _n(h))
+            else:
+                v = _num_de(it.text(col))
+                if v is not None:
+                    it.setText(col, _n(v))
+                w, h = _num_de(it.text(1)), _num_de(it.text(2))
+                if w and h and (not it.text(0).strip() or _DIMS.match(it.text(0))):
+                    it.setText(0, f"{_n(w)} × {_n(h)}")
+        finally:
+            self._busy = False
+
+    def rows(self):
+        out = []
+        for i in range(self.topLevelItemCount()):
+            it = self.topLevelItem(i)
+            out.append((it.text(0).strip(), _num_de(it.text(1)), _num_de(it.text(2))))
+        return out
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings: P.Settings, parent=None):
         super().__init__(parent)
@@ -76,17 +170,17 @@ class SettingsDialog(QDialog):
         # Platten
         w = QWidget()
         v = QVBoxLayout(w)
-        self.plates = QTableWidget(0, 3)
-        self.plates.setHorizontalHeaderLabels(["Name", "Breite X [mm]", "Höhe Y [mm]"])
-        self.plates.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v.addWidget(QLabel("Format eintippen, z.B. „200x300“ – Breite und Höhe werden automatisch "
+                           "übernommen. Reihenfolge mit der Maus ziehen."))
+        self.plates = PlateList()
         for pf in settings.plate_formats:
-            self._add_plate_row(pf.name, pf.width, pf.height)
+            self.plates.add(pf.name, pf.width, pf.height)
         v.addWidget(self.plates)
         row = QHBoxLayout()
         b1 = QPushButton("Format hinzufügen")
-        b1.clicked.connect(lambda: self._add_plate_row("Neu", 1000, 500))
+        b1.clicked.connect(self.plates.add_new)
         b2 = QPushButton("Markiertes löschen")
-        b2.clicked.connect(lambda: self.plates.removeRow(self.plates.currentRow()))
+        b2.clicked.connect(self.plates.remove_current)
         row.addWidget(b1)
         row.addWidget(b2)
         row.addStretch(1)
@@ -138,13 +232,6 @@ class SettingsDialog(QDialog):
         lay.addWidget(tabs)
         lay.addWidget(bb)
 
-    def _add_plate_row(self, name, w, h):
-        r = self.plates.rowCount()
-        self.plates.insertRow(r)
-        self.plates.setItem(r, 0, QTableWidgetItem(str(name)))
-        self.plates.setItem(r, 1, QTableWidgetItem(fmt(w, 1)))
-        self.plates.setItem(r, 2, QTableWidgetItem(fmt(h, 1)))
-
     def _add_excel(self):
         f, _ = QFileDialog.getOpenFileName(self, "Excel-Schneidparameter", "",
                                            "Excel (*.xlsx *.xlsm *.xls)")
@@ -154,12 +241,8 @@ class SettingsDialog(QDialog):
     def _save(self):
         s = self.s
         plates = []
-        for r in range(self.plates.rowCount()):
-            try:
-                name = self.plates.item(r, 0).text().strip()
-                w = float(self.plates.item(r, 1).text().replace(".", "").replace(",", "."))
-                h = float(self.plates.item(r, 2).text().replace(".", "").replace(",", "."))
-            except (AttributeError, ValueError):
+        for r, (name, w, h) in enumerate(self.plates.rows()):
+            if w is None or h is None:
                 QMessageBox.warning(self, "Plattenformate", f"Zeile {r + 1}: Maße ungültig.")
                 return
             if name and w > 0 and h > 0:

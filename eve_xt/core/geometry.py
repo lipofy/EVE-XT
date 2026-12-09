@@ -254,7 +254,10 @@ class Bezier(Segment):
     def length(self) -> float:
         if len(self.ctrl) < 2:
             return 0.0
-        return integrate(self._deriv, 0.0, 1.0, 1e-10)
+        cached = self.__dict__.get("_len")
+        if cached is None:
+            cached = self.__dict__["_len"] = integrate(self._deriv, 0.0, 1.0, 1e-10)
+        return cached
 
     def flatten(self, tol: float = 0.01) -> List[Point]:
         poly = sum(dist(a, b) for a, b in zip(self.ctrl, self.ctrl[1:]))
@@ -283,6 +286,9 @@ class Spline(Segment):
         return math.hypot(d1.x, d1.y)
 
     def length(self) -> float:
+        cached = self.__dict__.get("_len")
+        if cached is not None:
+            return cached
         bs = self.bspline
         knots = sorted(set(k for k in bs.knots() if 0.0 <= k <= bs.max_t))
         if len(knots) < 2:
@@ -291,6 +297,7 @@ class Spline(Segment):
         for a, b in zip(knots, knots[1:]):
             if b - a > 1e-14:
                 total += integrate(self._speed, a, b, 1e-10)
+        self.__dict__["_len"] = total
         return total
 
     def flatten(self, tol: float = 0.01) -> List[Point]:

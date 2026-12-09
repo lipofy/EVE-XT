@@ -30,8 +30,9 @@ jobs:
           choco install ghostscript -y --no-progress
           for /d %%G in ("C:\Program Files\gs\gs*") do set GSDIR=%%G
           echo Ghostscript: %GSDIR%
-          xcopy /E /I /Y "%GSDIR%\bin" dist\Schneiden-Kalkulation\ghostscript\bin
-          xcopy /E /I /Y "%GSDIR%\lib" dist\Schneiden-Kalkulation\ghostscript\lib
+          mkdir dist\Schneiden-Kalkulation\ghostscript\bin
+          copy /Y "%GSDIR%\bin\gswin64c.exe" dist\Schneiden-Kalkulation\ghostscript\bin\
+          copy /Y "%GSDIR%\bin\gsdll64.dll" dist\Schneiden-Kalkulation\ghostscript\bin\
           if exist "%GSDIR%\doc\COPYING" copy /Y "%GSDIR%\doc\COPYING" dist\Schneiden-Kalkulation\ghostscript\LIZENZ-AGPL.txt
           if exist "%GSDIR%\LICENSE" copy /Y "%GSDIR%\LICENSE" dist\Schneiden-Kalkulation\ghostscript\LIZENZ.txt
         shell: cmd
@@ -43,6 +44,11 @@ jobs:
           del dist\Schneiden-Kalkulation\selbsttest.log
           exit /b %RC%
         shell: cmd
+      - name: Größe
+        run: |
+          Get-ChildItem dist\Schneiden-Kalkulation -Recurse -File | Sort-Object Length -Descending | Select-Object -First 25 FullName, @{n="MB";e={[math]::Round($_.Length/1MB,1)}} | Format-Table -AutoSize | Out-String -Width 300
+          "{0:N1} MB gesamt" -f ((Get-ChildItem dist\Schneiden-Kalkulation -Recurse -File | Measure-Object Length -Sum).Sum/1MB)
+        shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: Schneiden-Kalkulation-Windows

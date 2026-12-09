@@ -145,6 +145,12 @@ class MeasurePanel(QWidget):
         c = Card("Schnittlänge gesamt")
         self.total = c.add(big("–"))
         self.total_sub = c.add(muted("Zeichnung laden, um zu messen."))
+        self.small_btn = c.add(QPushButton())
+        self.small_btn.setToolTip("Sehr kleine Konturen (unter 3 mm) markieren – oft Beschriftung als "
+                                  "Kurven. Danach mit Entf löschen.")
+        self.small_btn.setVisible(False)
+        self.small_btn.clicked.connect(lambda: self.selectContours.emit(self._small))
+        self._small = []
         lay.addWidget(c)
 
         c = Card("Markiert")
@@ -205,6 +211,10 @@ class MeasurePanel(QWidget):
         self.ign.setChecked(True)
         self.dups = self.sec_draw.add(QCheckBox("Doppelte Linien automatisch entfernen"))
         self.dups.setChecked(True)
+        self.txt = self.sec_draw.add(QCheckBox("Beschriftung automatisch erkennen (nicht schneiden)"))
+        self.txt.setToolTip("Kleine Zeichen, die wie Schrift in einer Zeile stehen (z.B. „12mm“ als "
+                            "Kurven), werden nicht geschnitten. Rechtsklick → „Doch schneiden“.")
+        self.txt.setChecked(True)
         self.sec_draw.add(muted("Layer (Haken = zählt mit):"))
         self.layers = self.sec_draw.add(QListWidget())
         self.layers.setMaximumHeight(120)
@@ -218,6 +228,7 @@ class MeasurePanel(QWidget):
         self.hint_btn.clicked.connect(self._apply_hint)
         self.ign.toggled.connect(self._opts)
         self.dups.toggled.connect(self._opts)
+        self.txt.toggled.connect(self._opts)
         self.layers.itemChanged.connect(self._layer)
         self.set_project(None)
 
@@ -240,6 +251,7 @@ class MeasurePanel(QWidget):
                 self.layers.addItem(it)
             self.ign.setChecked(p.ignore_construction)
             self.dups.setChecked(p.remove_duplicates)
+            self.txt.setChecked(p.detect_text)
             hints = [h for h in d.scale_hints if abs(h.factor - p.scale_factor) > 1e-9]
             if hints:
                 h = hints[0]
@@ -297,6 +309,7 @@ class MeasurePanel(QWidget):
             return
         self.project.ignore_construction = self.ign.isChecked()
         self.project.remove_duplicates = self.dups.isChecked()
+        self.project.detect_text = self.txt.isChecked()
         self.optionsChanged.emit()
 
     def _layer(self, it):
@@ -323,6 +336,9 @@ class MeasurePanel(QWidget):
         ext = p.extents()
         dims = f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "–"
         self.total.setText(f"{fmt(total, 3)} mm")
+        self._small = p.small_contours()
+        self.small_btn.setText(f"{len(self._small)} Kleinteile/Text (< 3 mm) markieren")
+        self.small_btn.setVisible(len(self._small) >= 4)
         n_closed = sum(1 for k in p.contours if k.closed)
         self.total_sub.setText(f"{n_closed} geschlossene Konturen · {pierces} Einstiche\nAußenmaß {dims}")
         if p.scale_confirmed:
@@ -368,6 +384,13 @@ class MeasurePanel(QWidget):
             return
         self.del_btn.setEnabled(True)
         L = p.length_of(ids)
+        ign = set(ids) & set(p.ignored)
+        if ign and ign == set(ids):
+            self.sel.setText(f"{fmt(L, 3)} mm")
+            why = sorted({p.ignore_reason(i) for i in ids})
+            self.sel_sub.setText(f"{len(ids)} Elemente: {', '.join(why)} – werden nicht geschnitten. "
+                                 "Rechtsklick → „Doch schneiden“ oder Entf = löschen.")
+            return
         contours = {p.seg_contour[i] for i in ids if i in p.seg_contour}
         self.sel.setText(f"{fmt(L, 3)} mm")
         if len(ids) == 1:
@@ -417,20 +440,23 @@ class NestPreview(QWidget):
         qp.drawRect(QRectF(0, 0, W, H))
         if not self.res or not self.res.count or self.res.shape is None:
             return
-        path = QPainterPath()
-        for g in getattr(self.res.shape, "geoms", [self.res.shape]):
-            if g.geom_type == "Polygon":
-                path.addPolygon(QPolygonF([QPointF(x, y) for x, y in g.exterior.coords]))
-                path.closeSubpath()
         acc = QColor(c["accent"])
         qp.setPen(QPen(acc, 0))
         acc.setAlpha(70)
         qp.setBrush(acc)
-        for x, y in self.res.positions[:5000]:
-            qp.save()
-            qp.translate(self.margin + x, self.margin + y)
-            qp.drawPath(path)
-            qp.restore()
+        drawn = 0
+        for shape, positions in [(self.res.shape, self.res.positions)] + list(self.res.extra):
+            path = QPainterPath()
+            for g in getattr(shape, "geoms", [shape]):
+                if g.geom_type == "Polygon":
+                    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in g.exterior.coords]))
+                    path.closeSubpath()
+            for x, y in positions[:max(0, 5000 - drawn)]:
+                qp.save()
+                qp.translate(self.margin + x, self.margin + y)
+                qp.drawPath(path)
+                qp.restore()
+            drawn += len(positions)
 
 
 # =====================================================================  Kalkulation
@@ -445,6 +471,7 @@ class CalcPanel(QWidget):
         self.params: List[CutParam] = []
         self.project: Optional[Project] = None
         self.nest_count = 0
+        self.material_size = None
         self._busy = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
@@ -488,6 +515,12 @@ class CalcPanel(QWidget):
         row.addWidget(self.auto)
         c.add(row)
         self.nest_info = c.add(muted())
+        self.nest_hint = c.add(QLabel())
+        self.nest_hint.setWordWrap(True)
+        self.nest_hint.setVisible(False)
+        self.nest_hint.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.nest_hint.linkActivated.connect(self._take_hint)
+        self._hint_gap = None
         self.preview = c.add(NestPreview())
         lay.addWidget(c)
 
@@ -707,8 +740,32 @@ class CalcPanel(QWidget):
         return self.plate.currentData() or ""
 
     def plate_size(self):
+        if self.plate_name() == "__mat__" and self.material_size:
+            return self.material_size
         pf = self.settings.plate(self.plate_name())
         return (pf.width, pf.height) if pf else (0.0, 0.0)
+
+    def set_material_plate(self, size):
+        """Materialkontur in der Zeichnung -> passendes Plattenformat wählen bzw. anbieten."""
+        if size == self.material_size:
+            return
+        self.material_size = size
+        self._busy = True
+        i = self.plate.findData("__mat__")
+        if i >= 0:
+            self.plate.removeItem(i)
+        if size:
+            w, h = size
+            match = next((pf for pf in self.settings.plate_formats
+                          if (abs(pf.width - w) <= 0.5 and abs(pf.height - h) <= 0.5)
+                          or (abs(pf.width - h) <= 0.5 and abs(pf.height - w) <= 0.5)), None)
+            if match:
+                self.plate.setCurrentIndex(max(self.plate.findData(match.name), 0))
+            else:
+                self.plate.addItem(f"Materialkontur aus Zeichnung ({fmt(w, 2)} × {fmt(h, 2)} mm)", "__mat__")
+                self.plate.setCurrentIndex(self.plate.count() - 1)
+        self._busy = False
+        self.nestChanged.emit()
 
     def _nest(self, *_):
         if not self._busy:
@@ -724,6 +781,7 @@ class CalcPanel(QWidget):
             self.nestChanged.emit()
 
     def set_nest(self, res: Optional[NestResult]):
+        self.nest_hint.setVisible(False)
         self.nest_count = res.count * self.parts.value() if res else 0
         if res is None:
             self.nest_info.setText("Kein geschlossener Umriss – Stück pro Platte bitte selbst eintragen.")
@@ -737,6 +795,23 @@ class CalcPanel(QWidget):
             self.ppp.setValue(self.nest_count)
             self._busy = False
         self.preview.set_result(res, self.plate_size(), self.margin.value())
+
+    def show_gap_hint(self, hint, count: int):
+        """hint = (Abstand, Stück) oder None."""
+        self._hint_gap = hint[0] if hint else None
+        if not hint:
+            self.nest_hint.setVisible(False)
+            return
+        g, n = hint
+        parts = max(self.parts.value(), 1)
+        self.nest_hint.setText(
+            f"Tipp: Mit {fmt(g, 1)} mm Abstand zwischen den Teilen passen {n * parts} statt "
+            f"{count * parts} Stück. <a href='gap'>Übernehmen</a>")
+        self.nest_hint.setVisible(True)
+
+    def _take_hint(self, _link=None):
+        if self._hint_gap is not None:
+            self.gap.setValue(self._hint_gap)
 
     def pieces_per_plate(self) -> int:
         return self.ppp.value()

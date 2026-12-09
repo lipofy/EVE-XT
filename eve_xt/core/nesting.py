@@ -37,11 +37,19 @@ class NestResult:
     shape: Optional[BaseGeometry] = None   # gedrehter, auf (0,0) normierter Umriss
     usable: Tuple[float, float] = (0.0, 0.0)
     utilization: float = 0.0               # Flächennutzung der Platte (0..1)
+    # zusätzlich in Reststreifen gelegte Teile: (Umriss, Positionen)
+    extra: List[Tuple[BaseGeometry, List[Tuple[float, float]]]] = field(default_factory=list)
+
+    @property
+    def extra_count(self) -> int:
+        return sum(len(p) for _, p in self.extra)
 
     def describe(self) -> str:
         if self.count == 0:
             return "Teil passt nicht auf die Platte"
-        rot = f", gedreht {self.rotation:g}°" if self.rotation else ""
+        rot = f", gedreht {round(self.rotation, 1):g}°" if self.rotation else ""
+        if self.extra_count:
+            rot += f", davon {self.extra_count} im Reststreifen"
         use = f"{self.utilization * 100:.1f}".replace(".", ",")
         return f"{self.count} Stück – {self.strategy}{rot}, Flächennutzung {use} %"
 
@@ -59,7 +67,7 @@ def _collides(a: BaseGeometry, b: BaseGeometry) -> bool:
 
 
 def _min_shift(sb: BaseGeometry, dx: float, offset: float, hi: float,
-               iters: int = 40) -> float:
+               iters: int = 22) -> float:
     """Kleinster Reihenabstand dy, sodass die versetzte Reihe (offset) nicht mit der
     Grundreihe (Abstand dx) und der übernächsten Reihe kollidiert."""
     def ok(dy: float) -> bool:
@@ -87,8 +95,14 @@ def _min_shift(sb: BaseGeometry, dx: float, offset: float, hi: float,
     return hi
 
 
+def _row_start(j: int, frac: float, phase: float) -> float:
+    """Startversatz der Reihe j als Anteil des Rasterabstands (0..1), rundungssicher."""
+    v = (phase + j * frac) % 1.0
+    return 0.0 if v > 1.0 - 1e-7 or v < 1e-7 else v
+
+
 def _layout(w: float, h: float, W: float, H: float, dx: float, dy: float,
-            offset: float) -> List[Tuple[float, float]]:
+            frac: float, phase: float = 0.0) -> List[Tuple[float, float]]:
     pos = []
     if w > W + 1e-9 or h > H + 1e-9 or dx <= 0 or dy <= 0:
         return pos
@@ -97,8 +111,7 @@ def _layout(w: float, h: float, W: float, H: float, dx: float, dy: float,
         y = j * dy
         if y + h > H + 1e-9:
             break
-        x0 = (j * offset) % dx if offset else 0.0
-        x = x0
+        x = _row_start(j, frac, phase) * dx if frac else 0.0
         while x + w <= W + 1e-9:
             pos.append((x, y))
             x += dx
@@ -106,10 +119,50 @@ def _layout(w: float, h: float, W: float, H: float, dx: float, dy: float,
     return pos
 
 
+def _best_layout(w, h, W, H, dx, dy, frac):
+    """Bestes Reihenmuster: alle sinnvollen Startphasen ausprobieren (z.B. volle Reihe
+    unten oder versetzte Reihe unten)."""
+    if not frac:
+        return _layout(w, h, W, H, dx, dy, 0.0)
+    rows = int((H - h) // dy) + 1 if H >= h else 0
+    phases = sorted({_row_start(0, -j * frac, 0.0) for j in range(min(max(rows, 1), 12))})
+    best: List[Tuple[float, float]] = []
+    for ph in phases:
+        pos = _layout(w, h, W, H, dx, dy, frac, ph)
+        if len(pos) > len(best):
+            best = pos
+    return best
+
+
+def _transpose(g: BaseGeometry) -> BaseGeometry:
+    return affinity.affine_transform(g, [0, 1, 1, 0, 0, 0])
+
+
+def _rotations(outline: BaseGeometry, rotations: Tuple[float, ...]) -> List[float]:
+    """Gewünschte Drehungen plus die Lage, in der das Teil das kleinste Rechteck braucht
+    (z.B. schräg gezeichnete Teile gerade stellen)."""
+    out = list(rotations)
+    if len(rotations) > 1:
+        try:
+            mrr = outline.minimum_rotated_rectangle
+            (x0, y0), (x1, y1) = list(mrr.exterior.coords)[:2]
+            a = -math.degrees(math.atan2(y1 - y0, x1 - x0)) % 90.0
+            if 0.5 < a < 89.5:
+                def bbox_area(g):
+                    x0_, y0_, x1_, y1_ = g.bounds
+                    return (x1_ - x0_) * (y1_ - y0_)
+                if bbox_area(affinity.rotate(outline, a, origin=(0, 0))) < 0.98 * bbox_area(outline):
+                    out += [a, a + 90.0]
+        except Exception:
+            pass
+    return out
+
+
 def nest(outline: BaseGeometry, plate_w: float, plate_h: float,
          margin: float = 5.0, gap: float = 5.0,
          rotations: Tuple[float, ...] = (0.0, 90.0),
-         offsets: Tuple[float, ...] = (0.5, 0.25, 0.333333, 0.75)) -> NestResult:
+         offsets: Tuple[float, ...] = (0.5, 0.25, 1 / 3, 2 / 3, 0.75),
+         fill_rest: bool = True) -> NestResult:
     W = plate_w - 2 * margin
     H = plate_h - 2 * margin
     best = NestResult(0, "–", 0.0, 0, 0, 0, usable=(max(W, 0), max(H, 0)))
@@ -117,28 +170,92 @@ def nest(outline: BaseGeometry, plate_w: float, plate_h: float,
         return best
     part_area = outline.area
 
-    for rot in rotations:
-        shape = _normalize(outline, rot)
-        minx, miny, maxx, maxy = shape.bounds
-        w, h = maxx - minx, maxy - miny
-        # Puffer leicht vergrößert, damit das Polygon den Rundungsbogen umschließt
-        # (garantiert Mindestabstand >= gap)
-        qs = 16
-        sb = (shape.buffer(gap / 2.0 / math.cos(math.pi / (4 * qs)), join_style="round",
-                           quad_segs=qs) if gap > 0 else shape)
-        dx = w + gap
-        dy_grid = h + gap
-        candidates = [("Raster", dx, dy_grid, 0.0)]
-        for f in offsets:
-            off = dx * f
-            dy = _min_shift(sb, dx, off, dy_grid)
-            if dy < dy_grid - 1e-6:
-                candidates.append((f"Versatz {f * 100:.0f} %", dx, dy, off))
-        for name, px, py, off in candidates:
-            pos = _layout(w, h, W, H, px, py, off)
-            n = len(pos)
-            if n > best.count:
-                best = NestResult(n, name, rot, px, py, off, pos, shape, (W, H))
+    for rot in _rotations(outline, rotations):
+        base = _normalize(outline, rot)
+        # Reihen waagerecht (normal) und senkrecht (gespiegelt an der Diagonale)
+        for transposed in (False, True):
+            shape = _transpose(base) if transposed else base
+            PW, PH = (H, W) if transposed else (W, H)
+            minx, miny, maxx, maxy = shape.bounds
+            w, h = maxx - minx, maxy - miny
+            # Puffer leicht vergrößert, damit das Polygon den Rundungsbogen umschließt
+            # (garantiert Mindestabstand >= gap)
+            qs = 16
+            sb = (shape.buffer(gap / 2.0 / math.cos(math.pi / (4 * qs)), join_style="round",
+                               quad_segs=qs) if gap > 0 else shape)
+            dx = w + gap
+            dy_grid = h + gap
+            candidates = [("Raster", dy_grid, 0.0)]
+            for f in offsets:
+                dy = _min_shift(sb, dx, dx * f, dy_grid)
+                if dy < dy_grid - 1e-6:
+                    candidates.append((f"Versatz {f * 100:.0f} %", dy, f))
+            for name, py, f in candidates:
+                pos = _best_layout(w, h, PW, PH, dx, py, f)
+                if len(pos) > best.count:
+                    if transposed:
+                        best = NestResult(len(pos), name + " (Spalten)", rot, py, dx, dx * f,
+                                          [(y, x) for x, y in pos], base, (W, H))
+                    else:
+                        best = NestResult(len(pos), name, rot, dx, py, dx * f, pos, base, (W, H))
+    if best.count and fill_rest:
+        n, extra = _fill_rest(best, outline, W, H, gap, rotations, offsets)
+        if n:
+            best.extra = extra
+            best.count += n
     if best.count:
         best.utilization = best.count * part_area / (plate_w * plate_h)
     return best
+
+
+def _fill_rest(best: NestResult, outline, W, H, gap, rotations, offsets):
+    """Freie Streifen rechts und oben (neben dem Muster) mit weiteren Teilen füllen –
+    auch in anderer Drehung. Zwei Aufteilungen werden verglichen."""
+    _, _, w, h = best.shape.bounds
+    usedx = max(x for x, _ in best.positions) + w
+    usedy = max(y for _, y in best.positions) + h
+    layouts = ([(usedx + gap, 0.0, W, H), (0.0, usedy + gap, usedx, H)],   # rechts ganz, oben Rest
+               [(0.0, usedy + gap, W, H), (usedx + gap, 0.0, W, usedy)])   # oben ganz, rechts Rest
+    best_n, best_extra = 0, []
+    for strips in layouts:
+        n, extra = 0, []
+        for x0, y0, x1, y1 in strips:
+            if x1 - x0 <= 1e-6 or y1 - y0 <= 1e-6:
+                continue
+            r = nest(outline, x1 - x0, y1 - y0, 0.0, gap, rotations, offsets, fill_rest=False)
+            if r.count:
+                extra.append((r.shape, [(x0 + x, y0 + y) for x, y in r.positions]))
+                n += r.count
+        if n > best_n:
+            best_n, best_extra = n, extra
+    return best_n, best_extra
+
+
+def gap_hint(outline: BaseGeometry, plate_w: float, plate_h: float, margin: float,
+             gap: float, count: int, min_gap: float = 1.0, step: float = 0.5,
+             stop=None, **kw) -> Optional[Tuple[float, int]]:
+    """Größter kleinerer Abstand (Raster 0,5 mm, mindestens min_gap), mit dem mehr Teile
+    auf die Platte passen. None, wenn auch der kleinste Abstand nichts bringt."""
+    hi_k = math.ceil((gap - 1e-9) / step) - 1          # größter Kandidat < gap
+    lo_k = math.ceil((min_gap - 1e-9) / step)
+    if hi_k < lo_k:
+        return None
+    cache = {}
+
+    def n(k):
+        if stop is not None and stop():
+            raise InterruptedError
+        if k not in cache:
+            cache[k] = nest(outline, plate_w, plate_h, margin, k * step, **kw).count
+        return cache[k]
+
+    if n(lo_k) <= count:
+        return None
+    lo, hi = lo_k, hi_k                                 # n(lo) > count
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if n(mid) > count:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo * step, n(lo)

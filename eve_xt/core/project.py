@@ -4,13 +4,18 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Set
 
+from shapely.geometry import Point
+
 from .drawing import Drawing
+from .geometry import Arc, Bezier, Ellipse, Line, Spline
+from .shapes import fitted_circle
 from .topology import (INNER, OPEN, OUTER, Contour, DuplicateReport, build_contours,
                        find_duplicates, part_outline)
 
 G_OUTER = "aussen"
 G_INNER = "innen"
 G_SKIP = "skip"
+G_MATERIAL = "material"
 
 
 @dataclass
@@ -28,6 +33,7 @@ def default_groups() -> List[CutGroup]:
         CutGroup(G_OUTER, "Außenkontur", "#1f77b4"),
         CutGroup(G_INNER, "Innenkonturen", "#2ca02c"),
         CutGroup(G_SKIP, "Nicht schneiden", "#9e9e9e", cut=False),
+        CutGroup(G_MATERIAL, "Material (nicht schneiden)", "#8d6e63", cut=False),
     ]
 
 
@@ -52,10 +58,19 @@ class Project:
         self.layer_enabled: Dict[str, bool] = {l: True for l in drawing.layers}
         self.ignore_construction = True
         self.remove_duplicates = True
+        self.detect_text = True                  # Beschriftung (Schrift als Kurven) nicht schneiden
+        self.text_segs: Set[int] = set()         # automatisch als Beschriftung erkannt
         self.groups: List[CutGroup] = default_groups()
         self.assignment: Dict[int, str] = {}     # manuelle Zuweisung Segment -> Gruppe
         self.parts_in_drawing = 1
         self.deleted: Set[int] = set()           # mit dem Werkzeug „Löschen“ entfernt
+        self.forced: Set[int] = set()            # ausgeblendete Elemente, die doch geschnitten werden
+        self.plate_sizes: List[tuple] = []       # Plattenformate (B, H) zum Erkennen der Materialkontur
+        self.ignored: List[int] = []             # ausgeblendet (Hilfslinie/Fläche), aber anklickbar
+        self.ign_contours: List[Contour] = []
+        self.ign_seg_contour: Dict[int, int] = {}
+        self.role: Dict[int, str] = {}           # Kontur -> G_OUTER / G_INNER / G_MATERIAL
+        self.material_size: Optional[tuple] = None
         self.contours: List[Contour] = []
         self.dups = DuplicateReport()
         self.active: List[int] = []
@@ -69,11 +84,22 @@ class Project:
         s = self.drawing.segments[i]
         if not self.layer_enabled.get(s.layer, True):
             return False
-        if self.ignore_construction and s.construction:
+        if self.ignore_construction and s.construction and i not in self.forced:
+            return False
+        if i in self.text_segs and i not in self.forced:
             return False
         return True
 
     def analyze(self) -> None:
+        self.text_segs = set()
+        self._analyze()
+        if self.detect_text:
+            found = self._detect_text()
+            if found - self.forced:
+                self.text_segs = found
+                self._analyze()
+
+    def _analyze(self) -> None:
         segs = self.drawing.segments
         enabled = [i for i in range(len(segs)) if self.is_enabled(i)]
         self.dups = find_duplicates(segs, enabled)
@@ -85,6 +111,188 @@ class Project:
         for c in self.contours:
             for i in c.segment_ids:
                 self.seg_contour[i] = c.index
+        # ausgeblendete Elemente (Hilfslinien, nur gefüllte Flächen): anklickbar, nicht geschnitten
+        self.ignored = [i for i in range(len(segs)) if i not in self.deleted and not self.is_enabled(i)
+                        and self.layer_enabled.get(segs[i].layer, True) and segs[i].length() >= 1e-6]
+        self.ign_contours = build_contours(segs, self.ignored, tol=self.snap_tol) if self.ignored else []
+        self.ign_seg_contour = {i: c.index for c in self.ign_contours for i in c.segment_ids}
+        self.assign_roles()
+
+    # ------------------------------------------------------------ Beschriftung
+    TEXT_MAX_MM = 15.0      # größere Zeichen gelten als gewollte Schnittkontur (z.B. Schilder)
+
+    def _detect_text(self) -> Set[int]:
+        """Beschriftung erkennen, die als Kurven gezeichnet ist (z.B. „12mm“ in DXF).
+
+        Merkmale: kleine Konturen (keine Kreise), die wie Buchstaben in einer Zeile stehen –
+        ähnliche Höhe, gleiche Zeilenlage, eng nebeneinander. Mindestens 3 Zeichen, oder 2,
+        wenn beide aus Kurven bestehen. Reihen aus lauter gleichen Formen (Lochbilder,
+        Schlitze) zählen nicht als Schrift.
+        """
+        segs = self.drawing.segments
+        f = self.scale_factor
+        cand = []
+        for c in self.contours:
+            if not c.segment_ids or not c.points:
+                continue
+            pts = [p for i in c.segment_ids for p in segs[i].flatten(0.01)]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            b = (min(xs), min(ys), max(xs), max(ys))
+            w, h = b[2] - b[0], b[3] - b[1]
+            size = max(w, h) * f
+            if size > self.TEXT_MAX_MM or size < 0.3:
+                continue
+            items = [segs[i] for i in c.segment_ids]
+            if any(isinstance(x, (Arc, Ellipse)) for x in items) and \
+                    all(isinstance(x, (Arc, Ellipse, Line)) for x in items) and len(items) <= 4:
+                continue                                 # Kreis, Bogen, Langloch, Ellipse
+            if not any(isinstance(x, Line) for x in items) and fitted_circle(pts, 0.01):
+                continue                                 # als Kurven gezeichneter Kreis
+            label = (len(items), tuple(sorted(type(x).__name__ for x in items)))
+            curvy = all(isinstance(segs[i], (Bezier, Spline)) for i in c.segment_ids)
+            glyph = curvy or len(c.segment_ids) >= 6          # Schrift: Kurven oder viele Stücke
+            cand.append(dict(c=c, b=b, w=w, h=h, curvy=curvy, glyph=glyph, label=label))
+        if len(cand) < 2:
+            return set()
+        # Löcher in Buchstaben (o, e, 0, 8 …) gehören zum umgebenden Zeichen
+        chars, holes = [], {}
+        for k, a in enumerate(cand):
+            owner = None
+            for m, o in enumerate(cand):
+                if m != k and o["c"].polygon is not None and o["w"] * o["h"] > a["w"] * a["h"] \
+                        and o["c"].polygon.contains(Point(a["c"].points[0])):
+                    owner = m
+                    break
+            if owner is None:
+                chars.append(k)
+            else:
+                holes.setdefault(owner, []).append(k)
+        parent = {k: k for k in chars}
+
+        def find(k):
+            while parent[k] != k:
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            return k
+
+        for x, i in enumerate(chars):
+            a = cand[i]
+            for j in chars[x + 1:]:
+                o = cand[j]
+                hmin, hmax = min(a["h"], o["h"]), max(a["h"], o["h"])
+                if hmin <= 0 or hmax / hmin > 2.5:
+                    continue
+                vover = min(a["b"][3], o["b"][3]) - max(a["b"][1], o["b"][1])
+                if vover < 0.5 * hmin:
+                    continue
+                gap = max(a["b"][0], o["b"][0]) - min(a["b"][2], o["b"][2])   # <0 = Überlappung
+                if gap > 0.9 * hmax or gap < -0.3 * min(a["w"], o["w"]):
+                    continue
+                parent[find(i)] = find(j)
+        clusters: Dict[int, List[int]] = {}
+        for k in chars:
+            clusters.setdefault(find(k), []).append(k)
+        out: Set[int] = set()
+        for members in clusters.values():
+            n = len(members)
+            if n < 2 or (n == 2 and not all(cand[k]["curvy"] for k in members)):
+                continue
+            shapes = {(cand[k]["label"], round(cand[k]["w"] * f, 1), round(cand[k]["h"] * f, 1))
+                      for k in members}
+            if len(shapes) == 1:
+                continue                                 # lauter gleiche Formen = Lochbild
+            if sum(cand[k]["glyph"] for k in members) * 2 < n:
+                continue                                 # überwiegend einfache Formen (Rechtecke …)
+            for k in members:
+                for m in [k] + holes.get(k, []):
+                    out.update(cand[m]["c"].segment_ids)
+        return out
+
+    def ignore_reason(self, i: int) -> str:
+        s = self.drawing.segments[i]
+        if i in self.text_segs:
+            return "Beschriftung (automatisch erkannt)"
+        if s.construction:
+            return "Hilfslinie / nur Fläche"
+        return "ausgeblendet"
+
+    # ------------------------------------------------------------ Rollen
+    def _contour_group_manual(self, c: Contour) -> Optional[str]:
+        """Manuelle Zuweisung, wenn alle Elemente der Kontur derselben Gruppe zugewiesen sind."""
+        gids = {self.assignment.get(i) for i in c.segment_ids}
+        if len(gids) == 1:
+            g = gids.pop()
+            if g and self.group(g):
+                return g
+        return None
+
+    def _is_plate_rect(self, c: Contour) -> bool:
+        if not (c.closed and c.polygon is not None and self.plate_sizes):
+            return False
+        poly = c.polygon
+        minx, miny, maxx, maxy = poly.bounds
+        if abs(poly.area - (maxx - minx) * (maxy - miny)) > 1e-4 * max(poly.area, 1e-9):
+            return False                                   # kein achsparalleles Rechteck
+        w, h = (maxx - minx) * self.scale_factor, (maxy - miny) * self.scale_factor
+        return any((abs(w - pw) <= 0.5 and abs(h - ph) <= 0.5) or (abs(w - ph) <= 0.5 and abs(h - pw) <= 0.5)
+                   for pw, ph in self.plate_sizes)
+
+    def assign_roles(self) -> None:
+        """Materialkontur, Außenkontur(en) und Innenkonturen bestimmen.
+
+        - Materialkontur: von Hand festgelegt oder automatisch, wenn ein umschließendes Rechteck
+          genau einem Plattenformat entspricht (und etwas enthält). Wird nicht geschnitten.
+        - Außenkontur: die größte(n) Kontur(en) auf oberster Ebene (Anzahl = Teile in der
+          Zeichnung). Ist eine Außenkontur von Hand festgelegt, gilt nur diese.
+        - Alles andere: Innenkonturen.
+        """
+        cs = self.contours
+        manual = {c.index: self._contour_group_manual(c) for c in cs}
+        material = {c.index for c in cs if manual[c.index] == G_MATERIAL}
+        if not material:
+            for c in cs:
+                if c.depth == 0 and manual[c.index] is None and self._is_plate_rect(c):
+                    inside = [o for o in cs if o is not c and o.points
+                              and c.polygon.contains(Point(o.points[0]))]
+                    if inside:
+                        material.add(c.index)
+        mats = [cs[i] for i in material if cs[i].polygon is not None]
+        self.material_size = None
+        if mats:
+            b = max(mats, key=lambda c: c.polygon.area).polygon.bounds
+            self.material_size = ((b[2] - b[0]) * self.scale_factor, (b[3] - b[1]) * self.scale_factor)
+
+        def eff_depth(c: Contour) -> int:
+            if not mats or not c.points:
+                return c.depth
+            pt = Point(c.points[0])
+            return c.depth - sum(1 for m in mats if m is not c and m.polygon.contains(pt))
+
+        self.role = {}
+        top = []
+        for c in cs:
+            if c.index in material:
+                self.role[c.index] = G_MATERIAL
+            elif c.closed and eff_depth(c) == 0:
+                top.append(c)
+            else:
+                self.role[c.index] = G_INNER
+        manual_outer = any(g == G_OUTER for g in manual.values())
+        n_outer = 0 if manual_outer else max(int(self.parts_in_drawing or 1), 1)
+        top.sort(key=lambda c: -(c.polygon.area if c.polygon is not None else 0.0))
+        for k, c in enumerate(top):
+            self.role[c.index] = G_OUTER if k < n_outer else G_INNER
+        self._top = [c.index for c in top]
+
+    def small_contours(self, limit_mm: float = 3.0) -> List[int]:
+        """Sehr kleine geschlossene Konturen (oft Beschriftung als Kurven)."""
+        out = []
+        for c in self.contours:
+            if c.closed and c.polygon is not None and self.role.get(c.index) != G_MATERIAL:
+                b = c.polygon.bounds
+                if max(b[2] - b[0], b[3] - b[1]) * self.scale_factor < limit_mm:
+                    out.append(c.index)
+        return out
 
     # ------------------------------------------------------------ Gruppen
     def group(self, gid: str) -> Optional[CutGroup]:
@@ -99,7 +307,7 @@ class Project:
         ci = self.seg_contour.get(i)
         if ci is None:
             return G_SKIP
-        return G_INNER if self.contours[ci].kind == INNER else G_OUTER
+        return self.role.get(ci, G_INNER)
 
     def assign(self, seg_ids, gid: str) -> None:
         for i in seg_ids:
@@ -136,6 +344,11 @@ class Project:
             act = "entfernt" if self.remove_duplicates else "NICHT entfernt"
             L = sum(self.drawing.segments[i].length() for i in self.dups.duplicates) * self.scale_factor
             w.append(f"{len(self.dups.duplicates)} doppelte Elemente ({L:.2f} mm) {act}.")
+        if self.text_segs:
+            n = len({self.ign_seg_contour.get(i, i) for i in self.text_segs if i not in self.forced})
+            if n:
+                w.append(f"{n} Zeichen Beschriftung erkannt – werden nicht geschnitten "
+                         "(Rechtsklick → „Doch schneiden“).")
         if self.dups.overlap_length > 0:
             w.append(f"Überlappende Linien: {self.dups.overlap_length * self.scale_factor:.2f} mm "
                      "werden doppelt gezählt – bitte Zeichnung prüfen.")
@@ -144,18 +357,19 @@ class Project:
             gaps = max(c.gap for c in open_c) * self.scale_factor
             w.append(f"{len(open_c)} offene Kontur(en) (größter Spalt {gaps:.3f} mm). "
                      "Offene Linien werden mitgezählt, aber nicht fürs Nesting genutzt.")
-        small = [c for c in self.contours if c.closed and c.polygon is not None
-                 and max(c.polygon.bounds[2] - c.polygon.bounds[0],
-                         c.polygon.bounds[3] - c.polygon.bounds[1]) * self.scale_factor < 3.0]
+        small = self.small_contours()
         if len(small) >= 4:
             w.append(f"{len(small)} sehr kleine Konturen (unter 3 mm) – evtl. Beschriftung oder Text. "
-                     "Falls nicht zu schneiden: mit dem Löschen-Werkzeug anklicken.")
+                     "Falls nicht zu schneiden: markieren und löschen.")
         if not self.scale_confirmed:
             w.insert(0, "MASSSTAB NICHT BESTÄTIGT – bitte prüfen (Außenmaß!) und bestätigen.")
         return w
 
     def extents(self, only_active: bool = True):
-        ids = self.active if only_active else range(len(self.drawing.segments))
+        if only_active:   # Außenmaß des Teils: ohne Materialkontur
+            ids = [i for i in self.active if self.role.get(self.seg_contour.get(i, -1)) != G_MATERIAL]
+        else:
+            ids = range(len(self.drawing.segments))
         xs, ys = [], []
         for i in ids:
             for p in self.drawing.segments[i].flatten(0.05):
@@ -167,21 +381,31 @@ class Project:
         return min(xs) * f, min(ys) * f, max(xs) * f, max(ys) * f
 
     def outline(self):
+        # Umriss = alle geschnittenen Konturen der obersten Ebene (ohne Materialkontur)
+        top = set(getattr(self, "_top", []))
         cut_contours = []
         for c in self.contours:
-            if any(self.group(self.group_of(i)).cut for i in c.segment_ids):
+            if c.index in top and any(self.group(self.group_of(i)).cut for i in c.segment_ids):
                 cut_contours.append(c)
-        return part_outline(cut_contours, self.scale_factor)
+        if not cut_contours:
+            return None
+        from shapely import affinity
+        from shapely.ops import unary_union
+        geom = unary_union([c.polygon for c in cut_contours])
+        if self.scale_factor != 1.0:
+            geom = affinity.scale(geom, xfact=self.scale_factor, yfact=self.scale_factor, origin=(0, 0))
+        return geom
 
     # ------------------------------------------------------------ Speichern
     def to_dict(self) -> dict:
         return dict(
             scale_factor=self.scale_factor, scale_confirmed=self.scale_confirmed,
             layer_enabled=self.layer_enabled, ignore_construction=self.ignore_construction,
-            remove_duplicates=self.remove_duplicates,
+            remove_duplicates=self.remove_duplicates, detect_text=self.detect_text,
             groups=[asdict(g) for g in self.groups],
             assignment={str(k): v for k, v in self.assignment.items()},
             parts_in_drawing=self.parts_in_drawing, deleted=sorted(self.deleted),
+            forced=sorted(self.forced),
             segment_count=len(self.drawing.segments),
         )
 
@@ -191,10 +415,14 @@ class Project:
         self.layer_enabled.update(d.get("layer_enabled", {}))
         self.ignore_construction = d.get("ignore_construction", True)
         self.remove_duplicates = d.get("remove_duplicates", True)
+        self.detect_text = d.get("detect_text", True)
         if d.get("groups"):
             self.groups = [CutGroup(**g) for g in d["groups"]]
+            if not self.group(G_MATERIAL):
+                self.groups.append(default_groups()[3])
         if d.get("segment_count") == len(self.drawing.segments):
             self.assignment = {int(k): v for k, v in d.get("assignment", {}).items()}
             self.deleted = set(d.get("deleted", []))
+            self.forced = set(d.get("forced", []))
         self.parts_in_drawing = d.get("parts_in_drawing", 1)
         self.analyze()
