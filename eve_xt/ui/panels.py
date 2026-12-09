@@ -541,13 +541,15 @@ class CalcPanel(QWidget):
                                  "Platte geschnitten wird.\nBerechnet wird nur die Zeit, die länger "
                                  "dauert als das Lasern.")
         self.qty = ispin(0, 0, 10**9, "Stück")
-        self.qty.setSpecialValueText("–")
+        self.qty.setSpecialValueText("keine Angabe")
+        self.qty.setToolTip("Optional: Wie viele Stück bestellt der Kunde? Dann stehen unten zusätzlich "
+                            "der Auftragspreis gesamt und die Anzahl benötigter Platten.")
         f.addRow("Einkauf je Platte", self.ek)
         f.addRow("Faktor Material", self.factor)
         f.addRow("Ein- und Auslegen (Taktzeit)", self.takt)
         f.addRow("Nachbearbeitung je Stück", self.post_piece)
         f.addRow("", self.post_par)
-        f.addRow("Stückzahl Auftrag", self.qty)
+        f.addRow("Bestellmenge (optional)", self.qty)
         c.add(f)
         self.time_info = c.add(muted())
         lay.addWidget(c)

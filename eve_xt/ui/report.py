@@ -63,7 +63,7 @@ def export_pdf(path: str, *, header: dict, info: dict, result: CalcResult, ppp: 
         ("<b>Preis pro Stück</b>", f"<b>{fmt(result.price_piece, 4)} €</b>"),
     ]
     if result.plates:
-        rows += [("Stückzahl Auftrag", str(info["qty"])),
+        rows += [("Bestellmenge", str(info["qty"])),
                  ("Benötigte Platten", str(result.plates)),
                  ("<b>Auftrag gesamt</b>", f"<b>{fmt(result.job_total)} €</b>"),
                  ("Auftrag Preis pro Stück", f"{fmt(result.job_piece, 4)} €")]
