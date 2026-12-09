@@ -42,15 +42,15 @@ def export_pdf(path: str, *, header: dict, info: dict, result: CalcResult, ppp: 
     e = html.escape
     rows = [
         ("EK Material (Platte)", f"{fmt(info['ek'])} €"),
-        ("Faktor Material", fmt(info["factor"], 2)),
+        ("Faktor Material", fmt(info["factor"], 3)),
         ("Stück pro Platte", f"{ppp}"),
-        ("Umfang pro Platte (Schnittlänge)", f"{fmt(result.perimeter_plate, 2)} mm"),
+        ("Umfang pro Platte (Schnittlänge)", f"{fmt(result.perimeter_plate, 3)} mm"),
         ("Schneidgeschwindigkeit", info["speed_text"]),
         ("Schneidzeit", fmt_time(result.cut_time)),
         ("Einstechzeit", fmt_time(result.pierce_time)),
         ("Ein- und Auslegen (Taktzeit)", fmt_time(result.takt_time)),
-        ("Nachbearbeitung" + (f" (gesamt {fmt(result.post_total, 0)} s, davon "
-                              f"{fmt(result.post_parallel, 0)} s während des Schneidens)"
+        ("Nachbearbeitung" + (f" (gesamt {fmt(result.post_total, 3)} s, davon "
+                              f"{fmt(result.post_parallel, 3)} s während des Schneidens)"
                               if result.post_parallel > 0 else ""), fmt_time(result.post_time)),
         ("Stundensatz Laser / Ein-/Auslegen / Nachbearbeitung",
          f"{fmt(info['r_cut'])} / {fmt(info['r_takt'])} / {fmt(info['r_post'])} €/h"),

@@ -38,11 +38,13 @@ sind. DWG geht nicht – bitte im CAD als DXF exportieren.
    - **Verschieben** (H) · **Rückgängig** (Strg+Z) · **Wiederholen** (Strg+Y) · **Alles zeigen** (F).
      Rückgängig/Wiederholen gibt es auch als Schaltflächen oben.
 4. Ansicht: **Mausrad = Zoom**, **Mausrad gedrückt halten und ziehen = verschieben**. Lineale oben und
-   links zeigen echte mm; die linke obere Ecke der Zeichnung ist 0/0.
+   links zeigen echte mm; die linke obere Ecke der (nicht gelöschten) Zeichnung ist 0/0. Alle Maße mit
+   drei Nachkommastellen, Preise mit zwei.
 5. **Rechtsklick** auf eine Kontur: *Ist Materialkontur* (wird nicht geschnitten; die Platte kommt dann aus
    der Zeichnung), *Ist Außenkontur*, *Ist Innenkontur*, *Nicht schneiden*, *Doch schneiden*,
    *Automatisch erkennen lassen*. Ein Rechteck, das genau einem Plattenformat entspricht, gilt automatisch
-   als Materialkontur.
+   als Materialkontur. **Jede freistehende Kontur ist ein eigenes Teil** (Außenkontur); was darin liegt,
+   ist Innenkontur.
 6. **Beschriftung** (z.B. „12 mm“ als Kurven gezeichnet) erkennt das Programm und schneidet sie nicht.
    Erkannte Zeichen erscheinen hellgrau, bleiben anklickbar und lassen sich löschen oder per Rechtsklick
    *Doch schneiden*. Abschaltbar unter *Zeichnung, Layer & Hinweise*. Zeichen über 15 mm Höhe gelten als
@@ -55,12 +57,16 @@ Außenmaß – mit *Maßstab stimmt* bestätigen oder *Kalibrieren*.
 
 Rechts oben auf **Kalkulation** umschalten:
 - Material und Stärke wählen → Vorschub, Gas und Druck kommen aus der Parameterliste.
-- Platte wählen → *Stück pro Platte* wird automatisch berechnet. Geprüft werden Raster und versetzte
-  Reihen bzw. Spalten, 0°/90° (schräg gezeichnete Teile werden gerade gestellt), verschiedene Versätze,
-  und freie Reststreifen am Rand werden mit gedrehten Teilen aufgefüllt. Brächte ein kleinerer Abstand
-  zwischen den Teilen mehr Stück, erscheint ein Tipp mit *Übernehmen*.
-  Kein echtes Freiform-Nesting (beliebige Winkel, Teile ineinander) – das bleibt Aufgabe der CAM-Software.
-- Einkauf je Platte und Faktor eintragen → unten steht der **Preis pro Stück**.
+- Platte wählen → *Stück pro Platte* wird automatisch berechnet (im Hintergrund, die Oberfläche wartet nie).
+  Gleiche Einzelteile werden einzeln angeordnet, verschiedene eng zu einem Satz gepackt – der Abstand aus
+  der Zeichnung spielt keine Rolle. Geprüft werden Raster und versetzte Reihen bzw. Spalten, 0°/90°
+  (schräg gezeichnete Teile werden gerade gestellt), verschiedene Versätze, und freie Reststreifen am Rand
+  werden mit gedrehten Teilen aufgefüllt.
+- **Abstand dynamisch:** Unter der Vorschau steht, wie viele Stück bei anderen Abständen passen – Wert
+  anklicken übernimmt ihn. Kein echtes Freiform-Nesting (beliebige Winkel, Teile ineinander) – das bleibt
+  Aufgabe der CAM-Software.
+- **Rückgängig/Wiederholen gilt für alles** – auch für Eingaben in der Kalkulation (Abstand, Platte,
+  Preise …).
 - Neue Plattenformate unter *Einstellungen*: „200x200“ eintippen + Enter → wird zu „200 × 200“, Breite
   und Höhe füllen sich selbst. Reihenfolge per Ziehen änderbar.
 - **Ein- und Auslegen (Taktzeit)**: Zeit je Platte, um die Rohplatte einzulegen und nach dem Schneiden

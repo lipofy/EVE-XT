@@ -119,7 +119,7 @@ class DrawingView(QGraphicsView):
             self.viewport().update()
             return
         segs = project.drawing.segments
-        ext = project.drawing.extents() or (0, 0, 100, 100)
+        ext = project._raw_extents(range(len(segs))) or (0, 0, 100, 100)
         diag = max(ext[2] - ext[0], ext[3] - ext[1], 1e-6)
         tol = max(diag / 4000.0, 0.0005)
         for s in segs:
@@ -544,7 +544,8 @@ class DrawingView(QGraphicsView):
 
 # =====================================================================  Lineale
 class Ruler(QWidget):
-    """Lineal oben bzw. links. Nullpunkt = äußerste obere linke Ecke der Zeichnung, Werte in
+    """Lineal oben bzw. links. Nullpunkt = äußerste obere linke Ecke der sichtbaren (nicht
+    gelöschten) Elemente, Werte in
     echten mm (nach Maßstab), nach rechts bzw. nach unten zunehmend."""
 
     SIZE = 22
@@ -576,7 +577,7 @@ class Ruler(QWidget):
         else:
             qp.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
         p = self.view.project
-        ext = p.drawing.extents() if p else None
+        ext = p.view_extents() if p else None
         if not ext:
             return
         f = p.scale_factor
@@ -668,7 +669,7 @@ class CanvasArea(QWidget):
 
     def _coords(self, sp):
         p = self.view.project
-        ext = p.drawing.extents() if p else None
+        ext = p.view_extents() if p else None
         if sp is None or not ext:
             self.view.coords = None
             return

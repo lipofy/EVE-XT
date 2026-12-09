@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -119,6 +120,7 @@ def compact_table(cols: List[str]) -> QTableWidget:
     t.setShowGrid(False)
     t.setAlternatingRowColors(True)
     t.setWordWrap(False)
+    t.horizontalHeader().setHighlightSections(False)
     return t
 
 
@@ -334,7 +336,7 @@ class MeasurePanel(QWidget):
         total = sum(s.length for s in stats)
         pierces = sum(s.pierces for s in stats)
         ext = p.extents()
-        dims = f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "–"
+        dims = f"{fmt(ext[2] - ext[0], 3)} × {fmt(ext[3] - ext[1], 3)} mm" if ext else "–"
         self.total.setText(f"{fmt(total, 3)} mm")
         self._small = p.small_contours()
         self.small_btn.setText(f"{len(self._small)} Kleinteile/Text (< 3 mm) markieren")
@@ -520,7 +522,6 @@ class CalcPanel(QWidget):
         self.nest_hint.setVisible(False)
         self.nest_hint.setTextInteractionFlags(Qt.TextBrowserInteraction)
         self.nest_hint.linkActivated.connect(self._take_hint)
-        self._hint_gap = None
         self.preview = c.add(NestPreview())
         lay.addWidget(c)
 
@@ -528,12 +529,12 @@ class CalcPanel(QWidget):
         c = Card("Preis & Zeiten")
         f = QFormLayout()
         self.ek = dspin(10.0, 0, 1e7, 2, 1, "€")
-        self.factor = dspin(settings.factor, 0, 100, 2, 0.05)
+        self.factor = dspin(settings.factor, 0, 100, 3, 0.05)
         self.factor.setToolTip("VK Material = EK × Faktor (1,30 = 30 % Aufschlag)")
-        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 0, 10, "s")
+        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 3, 10, "s")
         self.takt.setToolTip("Zeit je Platte: Rohplatte einlegen und nach dem Schneiden "
                              "samt aller geschnittenen Teile herausnehmen.")
-        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 2, 1, "s")
+        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 3, 1, "s")
         self.post_par = QCheckBox("läuft während des Schneidens")
         self.post_par.setChecked(settings.post_parallel)
         self.post_par.setToolTip("Die Teile einer Platte werden nachbearbeitet, während die nächste "
@@ -556,7 +557,7 @@ class CalcPanel(QWidget):
         f = QFormLayout()
         self.speed = dspin(0, 0, 1e6, 0, 10, "mm/min")
         self.speed_note = muted()
-        self.pierce = dspin(settings.pierce_time, 0, 600, 2, 0.1, "s")
+        self.pierce = dspin(settings.pierce_time, 0, 600, 3, 0.1, "s")
         self.pierce_note = muted()
         self.gas_rate = dspin(settings.gas_rate_default, 0, 10000, 2, 1, "€/h")
         self.r_cut = dspin(settings.rate_cut, 0, 10000, 2, 5, "€/h")
@@ -616,14 +617,16 @@ class CalcPanel(QWidget):
 
         s = Section("Platte: Rand & Abstände")
         f = QFormLayout()
-        self.margin = dspin(settings.margin, 0, 1000, 1, 0.5, "mm")
-        self.gap = dspin(settings.gap, 0, 1000, 1, 0.5, "mm")
+        self.margin = dspin(settings.margin, 0, 1000, 3, 0.5, "mm")
+        self.gap = dspin(settings.gap, 0, 1000, 3, 0.5, "mm")
         self.rot = QCheckBox("90° drehen erlaubt")
         self.rot.setChecked(settings.allow_rotation)
         self.stag = QCheckBox("versetzte Reihen erlaubt")
         self.stag.setChecked(settings.allow_stagger)
         self.parts = ispin(1, 1, 100000)
-        self.parts.setToolTip("Wenn in der Datei mehrere gleiche Teile liegen, hier die Anzahl eintragen.")
+        self.parts.setToolTip("Wird erkannt: jede freistehende Kontur ist ein eigenes Teil. Gleiche Teile "
+                              "werden einzeln angeordnet, verschiedene eng zu einem Satz gepackt.")
+        self.parts.setReadOnly(True)
         f.addRow("Rand zur Plattenkante", self.margin)
         f.addRow("Abstand zwischen Teilen", self.gap)
         f.addRow("", self.rot)
@@ -731,7 +734,10 @@ class CalcPanel(QWidget):
         cur = self.plate.currentData() or self.settings.default_plate
         self.plate.clear()
         for pf in self.settings.plate_formats:
-            self.plate.addItem(f"{pf.name}  ({fmt(pf.width, 0)} × {fmt(pf.height, 0)} mm)", pf.name)
+            dims = f"{fmt(pf.width, 3)} × {fmt(pf.height, 3)} mm"
+            plain = re.sub(r"[\s×xX*]+", "x", pf.name.strip()).replace(".", "")
+            same = plain == f"{pf.width:g}x{pf.height:g}".replace(".", ",")
+            self.plate.addItem(dims if same else f"{pf.name}  ({dims})", pf.name)
         i = self.plate.findData(cur)
         self.plate.setCurrentIndex(max(i, 0))
         self._busy = False
@@ -762,7 +768,7 @@ class CalcPanel(QWidget):
             if match:
                 self.plate.setCurrentIndex(max(self.plate.findData(match.name), 0))
             else:
-                self.plate.addItem(f"Materialkontur aus Zeichnung ({fmt(w, 2)} × {fmt(h, 2)} mm)", "__mat__")
+                self.plate.addItem(f"Materialkontur aus Zeichnung ({fmt(w, 3)} × {fmt(h, 3)} mm)", "__mat__")
                 self.plate.setCurrentIndex(self.plate.count() - 1)
         self._busy = False
         self.nestChanged.emit()
@@ -782,36 +788,46 @@ class CalcPanel(QWidget):
 
     def set_nest(self, res: Optional[NestResult]):
         self.nest_hint.setVisible(False)
-        self.nest_count = res.count * self.parts.value() if res else 0
+        self.nest_count = res.pieces if res else 0
         if res is None:
             self.nest_info.setText("Kein geschlossener Umriss – Stück pro Platte bitte selbst eintragen.")
         else:
-            t = res.describe()
-            if self.parts.value() > 1:
-                t += f" × {self.parts.value()} Teile = {self.nest_count} Stück"
-            self.nest_info.setText(t)
+            self.nest_info.setText(res.describe())
         if self.auto.isChecked():
             self._busy = True
             self.ppp.setValue(self.nest_count)
             self._busy = False
         self.preview.set_result(res, self.plate_size(), self.margin.value())
 
-    def show_gap_hint(self, hint, count: int):
-        """hint = (Abstand, Stück) oder None."""
-        self._hint_gap = hint[0] if hint else None
-        if not hint:
+    def set_parts(self, n: int):
+        if self.parts.value() != n:
+            self._busy = True
+            self.parts.setValue(n)
+            self._busy = False
+
+    def show_gap_options(self, opts, gap: float, count: int):
+        """Abstand dynamisch: Stückzahl je Abstand, anklickbar. opts = [(Abstand, Stück), …]."""
+        if not opts or len(opts) < 2 and abs(opts[0][0] - gap) < 1e-9:
             self.nest_hint.setVisible(False)
             return
-        g, n = hint
-        parts = max(self.parts.value(), 1)
-        self.nest_hint.setText(
-            f"Tipp: Mit {fmt(g, 1)} mm Abstand zwischen den Teilen passen {n * parts} statt "
-            f"{count * parts} Stück. <a href='gap'>Übernehmen</a>")
+        parts = []
+        for g, n in opts:
+            label = f"{fmt(g, 3)} mm → {n} Stück"
+            if abs(g - gap) < 1e-9 or (n == count and g > gap and
+                                       not any(abs(o[0] - gap) < 1e-9 for o in opts)):
+                parts.append(f"<b>{label}</b>")
+            else:
+                parts.append(f"<a href='{g}'>{label}</a>")
+        better = [n for g, n in opts if g < gap and n > count]
+        head = "Mehr Stück mit kleinerem Abstand:" if better else "Abstand zwischen den Teilen:"
+        self.nest_hint.setText(head + "<br>" + " · ".join(parts))
         self.nest_hint.setVisible(True)
 
-    def _take_hint(self, _link=None):
-        if self._hint_gap is not None:
-            self.gap.setValue(self._hint_gap)
+    def _take_hint(self, link=None):
+        try:
+            self.gap.setValue(float(link))
+        except (TypeError, ValueError):
+            pass
 
     def pieces_per_plate(self) -> int:
         return self.ppp.value()
@@ -854,7 +870,7 @@ class CalcPanel(QWidget):
         self._busy = True
         self.thickness.clear()
         for t in sorted({p.thickness for p in self.params if p.material == mat}):
-            self.thickness.addItem(f"{fmt(t, 2)} mm", t)
+            self.thickness.addItem(f"{fmt(t, 3)} mm", t)
         i = self.thickness.findData(cur) if cur is not None else -1
         if i < 0:
             i = self.thickness.findData(1.0)
@@ -924,14 +940,14 @@ class CalcPanel(QWidget):
             note = "aus der Parameterliste"
         self.speed_note.setText(note)
         if p.pierce_time:
-            self.pierce_note.setText(f"aus der Parameterliste ({fmt(p.pierce_time, 2)} s)")
+            self.pierce_note.setText(f"aus der Parameterliste ({fmt(p.pierce_time, 3)} s)")
         elif abs(self.pierce.value() - self.settings.pierce_time) > 1e-9:
             self.pierce_note.setText(f"<span style='color:{c['warn']}'>von Hand geändert "
-                                     f"(Einstellungen: {fmt(self.settings.pierce_time, 2)} s)</span>")
+                                     f"(Einstellungen: {fmt(self.settings.pierce_time, 3)} s)</span>")
         else:
             self.pierce_note.setText("aus den Einstellungen")
         self.param_info.setText(f"Vorschub {fmt(v, 0)} mm/min · {p.gas or '–'}{pr} · "
-                                f"Einstechen {fmt(self.pierce.value(), 2)} s<br>{note}")
+                                f"Einstechen {fmt(self.pierce.value(), 3)} s<br>{note}")
 
     def _ch(self, *_):
         if not self._busy:
@@ -964,7 +980,7 @@ class CalcPanel(QWidget):
             it.setData(Qt.UserRole, g.id)
             self.gtable.setItem(r, 1, it)
             st = stats.get(g.id)
-            self.gtable.setItem(r, 2, ro_item(fmt(st.length, 1) if st else "0", True))
+            self.gtable.setItem(r, 2, ro_item(fmt(st.length, 3) if st else "0,000", True))
             self.gtable.setItem(r, 3, ro_item(str(st.pierces) if st else "0", True))
         row = next((i for i, g in enumerate(p.groups) if sel and g.id == sel.id), 0)
         self.gtable.selectRow(row)
@@ -980,7 +996,7 @@ class CalcPanel(QWidget):
         self._busy = True
         for r, g in enumerate(p.groups):
             st = stats.get(g.id)
-            self.gtable.item(r, 2).setText(fmt(st.length, 1) if st else "0")
+            self.gtable.item(r, 2).setText(fmt(st.length, 3) if st else "0,000")
             self.gtable.item(r, 3).setText(str(st.pierces) if st else "0")
         self._busy = False
 
@@ -1003,7 +1019,7 @@ class CalcPanel(QWidget):
         self.g_param.clear()
         self.g_param.addItem("wie Material oben", None)
         for prm in self.params:
-            self.g_param.addItem(f"{prm.material} {fmt(prm.thickness, 2)} mm · {prm.label()}", prm.id)
+            self.g_param.addItem(f"{prm.material} {fmt(prm.thickness, 3)} mm · {prm.label()}", prm.id)
         i = self.g_param.findData(g.param_id) if g.param_id else 0
         self.g_param.setCurrentIndex(max(i, 0))
         self.g_speed.setValue(g.speed_override or 0)
@@ -1062,15 +1078,15 @@ class CalcPanel(QWidget):
     def show_result(self, r: CalcResult, ppp: int):
         if r.post_parallel > 0:
             post = (f"{fmt_time(r.post_time)}  (gesamt {fmt(r.post_total, 0)} s, davon "
-                    f"{fmt(r.post_parallel, 0)} s während des Schneidens)")
+                    f"{fmt(r.post_parallel, 3)} s während des Schneidens)")
         else:
             post = fmt_time(r.post_time)
-        self.time_info.setText(f"Laser {fmt(r.laser_time / 60, 1)} min · Ein-/Auslegen "
-                               f"{fmt(r.takt_time / 60, 1)} min · Nachbearbeitung berechnet "
-                               f"{fmt(r.post_time / 60, 1)} min (pro Platte)")
+        self.time_info.setText(f"Laser {fmt(r.laser_time / 60, 3)} min · Ein-/Auslegen "
+                               f"{fmt(r.takt_time / 60, 3)} min · Nachbearbeitung berechnet "
+                               f"{fmt(r.post_time / 60, 3)} min (pro Platte)")
         rows = [
             ("Stück pro Platte", f"{ppp}"),
-            ("Schnittlänge pro Platte", f"{fmt(r.perimeter_plate, 2)} mm"),
+            ("Schnittlänge pro Platte", f"{fmt(r.perimeter_plate, 3)} mm"),
             ("Schneidzeit", fmt_time(r.cut_time)),
             ("Einstechzeit", fmt_time(r.pierce_time)),
             ("Ein- und Auslegen", fmt_time(r.takt_time)),
@@ -1085,7 +1101,7 @@ class CalcPanel(QWidget):
         ]
         if len(r.groups) > 1:
             for g in r.groups:
-                rows.append((f"  davon {g.name}", f"{fmt(g.length_plate, 0)} mm · {fmt(g.cut_time, 0)} s"))
+                rows.append((f"  davon {g.name}", f"{fmt(g.length_plate, 3)} mm · {fmt(g.cut_time, 3)} s"))
         self.res_table.setRowCount(len(rows))
         for i, (a, b) in enumerate(rows):
             self.res_table.setItem(i, 0, ro_item(a))

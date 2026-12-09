@@ -16,12 +16,12 @@ def fmt(x: float, d: int = 2) -> str:
 
 def fmt_time(sec: float) -> str:
     if sec < 60:
-        return f"{fmt(sec, 2)} s"
+        return f"{fmt(sec, 3)} s"
     m, s = divmod(sec, 60)
     if m < 60:
-        return f"{fmt(sec, 2)} s ({int(m)} min {int(round(s))} s)"
+        return f"{fmt(sec, 3)} s ({int(m)} min {int(round(s))} s)"
     h, m = divmod(m, 60)
-    return f"{fmt(sec, 2)} s ({int(h)} h {int(m)} min)"
+    return f"{fmt(sec, 3)} s ({int(h)} h {int(m)} min)"
 
 
 def dspin(value=0.0, lo=0.0, hi=1e9, decimals=2, step=1.0, suffix="") -> QDoubleSpinBox:

@@ -17,7 +17,7 @@ from .. import __version__
 from ..core import params as P
 from ..core.calc import CalcInput, GroupInput, calculate
 from ..core.importers import FILE_FILTER, load_drawing
-from ..core.nesting import gap_hint, nest
+from ..core.nesting import gap_options, nest_parts
 from ..core.project import (G_INNER, G_MATERIAL, G_OUTER, G_SKIP, GROUP_COLORS, CutGroup,
                             Project)
 from ..core.scale import scale_label
@@ -63,8 +63,35 @@ die länger dauert als das Lasern (abschaltbar).<br>
 <b>Einstechzeit</b> = Einstiche × Zeit je Einstich (jede geschlossene Kontur = 1 Einstich).</p>"""
 
 
+class _Worker:
+    """Ein Hintergrund-Thread für Rechnungen. Ein neuer Auftrag ersetzt einen noch nicht
+    begonnenen – so rechnet nie Veraltetes, und die Oberfläche bleibt bedienbar."""
+
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._job = None
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def submit(self, fn):
+        with self._cv:
+            self._job = fn
+            self._cv.notify()
+
+    def _loop(self):
+        while True:
+            with self._cv:
+                while self._job is None:
+                    self._cv.wait()
+                fn, self._job = self._job, None
+            try:
+                fn()
+            except Exception:
+                pass
+
+
 class MainWindow(QMainWindow):
-    _hintReady = Signal(int, object, int)
+    _hintReady = Signal(int, object, float)
+    _nestReady = Signal(int, object, object)
     def __init__(self):
         super().__init__()
         self.settings = P.load_settings()
@@ -129,7 +156,17 @@ class MainWindow(QMainWindow):
 
         # Signale
         self._hint_gen = 0
+        self._worker = _Worker()
+        self._nest_cache: dict = {}
+        self._hint_cache: dict = {}
         self._hintReady.connect(self._show_hint)
+        self._nestReady.connect(self._nest_done)
+        self._restoring = False
+        self._calc_base: dict = {}
+        self.calc_timer = QTimer(self)               # Eingaben in der Kalkulation fürs Rückgängig
+        self.calc_timer.setSingleShot(True)
+        self.calc_timer.setInterval(800)
+        self.calc_timer.timeout.connect(self._flush_calc)
         v = self.view
         v.fileDropped.connect(self.open_path)
         v.selectionChanged.connect(self._selection_changed)
@@ -149,6 +186,8 @@ class MainWindow(QMainWindow):
         c = self.calc
         c.changed.connect(self.recalc)
         c.nestChanged.connect(self.nest_timer.start)
+        c.changed.connect(self._calc_edited)
+        c.nestChanged.connect(self._calc_edited)
         c.groupsChanged.connect(self._groups_changed)
         self.banner_ok.clicked.connect(self._confirm_scale)
         self.banner_cal.clicked.connect(self._calibrate)
@@ -163,6 +202,7 @@ class MainWindow(QMainWindow):
         if qs.value("split"):
             self.split.restoreState(qs.value("split"))
         self._theme_changed()
+        self._calc_base = self.calc.state()
         self._update_undo()
         if self.param_errors:
             QTimer.singleShot(300, lambda: QMessageBox.warning(
@@ -341,7 +381,8 @@ class MainWindow(QMainWindow):
             self.setWindowTitle(f"{os.path.basename(path)} – {APP}")
             self._update_banner()
             self._material_plate()
-            self._run_nest()
+            self._run_nest(sync=True)
+            self._calc_base = self.calc.state()
             self.set_tool(SELECT)
             self.status.setText(f"Geladen: {path}")
         finally:
@@ -349,31 +390,72 @@ class MainWindow(QMainWindow):
         return True
 
     # ------------------------------------------------------------ Rückgängig / Wiederholen
+    # Rückgängig gilt für alles: Zeichnung (Löschen, Zuordnungen) und Kalkulation (Eingaben,
+    # Platte, Abstände …). Eingaben in der Kalkulation werden nach kurzer Pause als ein Schritt
+    # gemerkt.
+    @staticmethod
+    def _calc_key(st: dict) -> str:
+        st = json.loads(json.dumps(st, default=str))
+        if st.get("plate", {}).get("auto"):
+            st["plate"].pop("ppp", None)            # ergibt sich aus der Anordnung
+        return json.dumps(st, sort_keys=True, default=str)
+
     def _snapshot(self) -> dict:
+        snap = dict(calc=self._calc_base)
         p = self.project
-        return dict(deleted=set(p.deleted), forced=set(p.forced), assignment=dict(p.assignment),
-                    groups=[CutGroup(**vars(g)) for g in p.groups])
+        if p:
+            snap.update(deleted=set(p.deleted), forced=set(p.forced), assignment=dict(p.assignment),
+                        groups=[CutGroup(**vars(g)) for g in p.groups])
+        return snap
+
+    def _calc_edited(self, *_):
+        if not self._restoring:
+            self.calc_timer.start()
+
+    def _flush_calc(self):
+        """Offene Änderung in der Kalkulation als Rückgängig-Schritt ablegen."""
+        if self._restoring:
+            return
+        self.calc_timer.stop()
+        cur = self.calc.state()
+        if self._calc_key(cur) != self._calc_key(self._calc_base):
+            self.undo_stack.append(self._snapshot())     # enthält noch den alten Stand
+            del self.undo_stack[:-200]
+            self.redo_stack.clear()
+            self._calc_base = cur
+            self._update_undo()
 
     def _push_undo(self):
-        if not self.project:
-            return
+        self._flush_calc()
         self.undo_stack.append(self._snapshot())
         del self.undo_stack[:-200]
         self.redo_stack.clear()
         self._update_undo()
 
     def _restore(self, snap: dict):
-        p = self.project
-        p.deleted = set(snap["deleted"])
-        p.forced = set(snap.get("forced", ()))
-        p.assignment = dict(snap["assignment"])
-        p.groups = snap["groups"]
-        self.view.selected = set()
-        self._reanalyze()
-        self.calc.rebuild_groups()
+        self._restoring = True
+        try:
+            p = self.project
+            if p and "deleted" in snap:
+                p.deleted = set(snap["deleted"])
+                p.forced = set(snap.get("forced", ()))
+                p.assignment = dict(snap["assignment"])
+                p.groups = snap["groups"]
+                self.view.selected = set()
+                self._reanalyze()
+                self.calc.rebuild_groups()
+            cs = snap.get("calc")
+            if cs and self._calc_key(cs) != self._calc_key(self.calc.state()):
+                self.calc.apply_state(cs)
+                self.recalc()
+            self._calc_base = self.calc.state()
+        finally:
+            self.calc_timer.stop()
+            self._restoring = False
 
     def undo(self):
-        if not self.project or not self.undo_stack:
+        self._flush_calc()
+        if not self.undo_stack:
             return
         self.redo_stack.append(self._snapshot())
         self._restore(self.undo_stack.pop())
@@ -381,7 +463,8 @@ class MainWindow(QMainWindow):
         self.status.setText("Rückgängig gemacht.")
 
     def redo(self):
-        if not self.project or not self.redo_stack:
+        self._flush_calc()
+        if not self.redo_stack:
             return
         self.undo_stack.append(self._snapshot())
         self._restore(self.redo_stack.pop())
@@ -417,6 +500,8 @@ class MainWindow(QMainWindow):
         self.calc.update_group_stats()
         self._selection_changed()
         self._material_plate()
+        self.canvas.top.update()
+        self.canvas.left.update()
         self.nest_timer.start()
 
     def _options_changed(self):
@@ -440,7 +525,7 @@ class MainWindow(QMainWindow):
             self.banner.setVisible(False)
             return
         ext = p.extents()
-        dims = f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "–"
+        dims = f"{fmt(ext[2] - ext[0], 3)} × {fmt(ext[3] - ext[1], 3)} mm" if ext else "–"
         self.banner_text.setText(f"<b>Maßstab prüfen:</b> Bei dieser Datei ist die Größe nicht sicher. "
                                  f"Ist das Teil wirklich <b>{dims}</b> groß?")
         self.banner.setVisible(True)
@@ -484,12 +569,12 @@ class MainWindow(QMainWindow):
 
     def _mouse_coords(self, sp):
         p = self.project
-        ext = p.drawing.extents() if p else None
+        ext = p.view_extents() if p else None
         if sp is None or not ext:
             self.coords.setText("")
             return
         f = p.scale_factor
-        self.coords.setText(f"X {fmt((sp.x() - ext[0]) * f, 2)}   Y {fmt((ext[3] - sp.y()) * f, 2)} mm")
+        self.coords.setText(f"X {fmt((sp.x() - ext[0]) * f, 3)}   Y {fmt((ext[3] - sp.y()) * f, 3)} mm")
 
     def _material_plate(self):
         p = self.project
@@ -563,51 +648,76 @@ class MainWindow(QMainWindow):
             self.status.setText(f"Maßstab kalibriert: {scale_label(dlg.factor)} (Faktor {fmt(dlg.factor, 6)})")
 
     # ------------------------------------------------------------ Nesting & Kalkulation
-    def _run_nest(self):
+    def _run_nest(self, sync: bool = False):
+        """Anordnung auf der Platte. Läuft im Hintergrund (Ergebnisse werden gemerkt), damit
+        die Oberfläche nie wartet; sync=True nur beim Öffnen/Laden."""
         p = self.project
         c = self.calc
         self._hint_gen += 1
         if not p:
             self.recalc()
             return
-        if p.parts_in_drawing != c.parts.value():
-            p.parts_in_drawing = c.parts.value()
-            p.assign_roles()
-            self.view.refresh_styles()
-            self.measure.refresh()
-            self.calc.update_group_stats()
-        outline = p.outline()
-        if outline is None:
+        c.set_parts(p.parts_in_drawing)
+        parts = [g.simplify(0.01, preserve_topology=True) for g in p.parts()]
+        if not parts:
             c.set_nest(None)
             self.recalc()
             return
-        outline = outline.simplify(0.01, preserve_topology=True)
         pw, ph = c.plate_size()
         margin, gap = c.margin.value(), c.gap.value()
         kw = dict(rotations=(0.0, 90.0) if c.rot.isChecked() else (0.0,),
                   offsets=(0.5, 0.25, 1 / 3, 2 / 3, 0.75) if c.stag.isChecked() else ())
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            res = nest(outline, pw, ph, margin, gap, **kw)
-        finally:
-            QApplication.restoreOverrideCursor()
-        c.set_nest(res)
-        self.recalc()
-        # Tipp „kleinerer Abstand“ im Hintergrund suchen (kann etwas dauern)
+        key = (tuple(g.wkb for g in parts), round(pw, 6), round(ph, 6), round(margin, 6), round(gap, 6),
+               c.rot.isChecked(), c.stag.isChecked())
+        job = dict(key=key, parts=parts, pw=pw, ph=ph, margin=margin, gap=gap, kw=kw)
         gen = self._hint_gen
-        if res.count and gap > 1.0:
-            def work():
-                try:
-                    hint = gap_hint(outline, pw, ph, margin, gap, res.count,
-                                    stop=lambda: gen != self._hint_gen, **kw)
-                except Exception:
-                    hint = None
-                self._hintReady.emit(gen, hint, res.count)
-            threading.Thread(target=work, daemon=True).start()
+        if key in self._nest_cache:
+            self._nest_done(gen, job, self._nest_cache[key])
+        elif sync:
+            self._nest_done(gen, job, nest_parts(parts, pw, ph, margin, gap, **kw))
+        else:
+            c.nest_info.setText("Anordnung wird berechnet …")
+            self._worker.submit(lambda: self._nestReady.emit(
+                gen, job, nest_parts(parts, pw, ph, margin, gap, **kw)))
 
-    def _show_hint(self, gen, hint, count):
+    def _nest_done(self, gen, job, res):
+        cache = self._nest_cache
+        cache[job["key"]] = res
+        while len(cache) > 40:
+            cache.pop(next(iter(cache)))
+        if gen != self._hint_gen:
+            return                                   # inzwischen geändert
+        self.calc.set_nest(res)
+        self.recalc()
+        # Abstand dynamisch: Stückzahlen für andere Abstände im Hintergrund ausrechnen und zur
+        # Auswahl anbieten (auch die größeren, damit man zurückwechseln kann)
+        if not res.count:
+            return
+        top = max(job["gap"], self.settings.gap, 1.0)
+        gaps = [k * 0.5 for k in range(2, int(round(top * 2)) + 1)]
+        gaps.append(job["gap"])
+        hkey = (job["key"][0], job["key"][1], job["key"][2], job["key"][3], job["key"][5],
+                job["key"][6], tuple(sorted(set(gaps))))
+        if hkey in self._hint_cache:
+            self.calc.show_gap_options(self._hint_cache[hkey], job["gap"], res.pieces)
+            return
+        def work():
+            try:
+                opts = gap_options(job["parts"], job["pw"], job["ph"], job["margin"], gaps,
+                                   stop=lambda: gen != self._hint_gen, **job["kw"])
+            except InterruptedError:
+                return
+            except Exception:
+                opts = []
+            self._hint_cache[hkey] = opts
+            while len(self._hint_cache) > 40:
+                self._hint_cache.pop(next(iter(self._hint_cache)))
+            self._hintReady.emit(gen, opts, job["gap"])
+        self._worker.submit(work)
+
+    def _show_hint(self, gen, opts, gap):
         if gen == self._hint_gen:
-            self.calc.show_gap_hint(hint, count)
+            self.calc.show_gap_options(opts, gap, self.calc.nest_count)
 
     def _param(self, pid):
         return next((x for x in self.params if x.id == pid), None)
@@ -618,7 +728,7 @@ class MainWindow(QMainWindow):
         main_param = c.current_param()
         main = dict(speed=c.speed.value(), gas=main_param.gas if main_param else "",
                     gas_rate=c.gas_rate.value(), pierce=c.pierce.value(),
-                    label=(f"{main_param.material} {fmt(main_param.thickness, 2)} mm · "
+                    label=(f"{main_param.material} {fmt(main_param.thickness, 3)} mm · "
                            f"{fmt(c.speed.value(), 0)} mm/min · {main_param.gas}") if main_param else "–")
         if not p:
             return [GroupInput("Manuell", c.man_len.value(), c.man_pierces.value(), main["speed"],
@@ -636,7 +746,7 @@ class MainWindow(QMainWindow):
                 speed, gas = prm.speed or 0, prm.gas
                 rate = self.settings.gas_rate(gas)
                 pierce = prm.pierce_time or c.pierce.value()
-                label = f"{prm.material} {fmt(prm.thickness, 2)} mm · {fmt(speed, 0)} mm/min · {gas}"
+                label = f"{prm.material} {fmt(prm.thickness, 3)} mm · {fmt(speed, 0)} mm/min · {gas}"
             else:
                 speed, gas, rate, pierce, label = (main["speed"], main["gas"], main["gas_rate"],
                                                    main["pierce"], main["label"])
@@ -744,8 +854,15 @@ class MainWindow(QMainWindow):
                 dp, _ = QFileDialog.getOpenFileName(self, "Zeichnung suchen", os.path.dirname(f), FILE_FILTER)
         if dp:
             self.open_path(dp, st.get("project") or {})
+        self._restoring = True
         self.calc.apply_state(st.get("calc", {}))
-        self._run_nest()
+        self._run_nest(sync=True)
+        self.calc_timer.stop()
+        self._restoring = False
+        self._calc_base = self.calc.state()
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._update_undo()
         old = (st.get("result") or {}).get("total_plate")
         if old is not None and self.result and abs(old - self.result.total_plate) > 0.005:
             m = QMessageBox(QMessageBox.Information, "Hinweis",
@@ -775,10 +892,10 @@ class MainWindow(QMainWindow):
         header = {
             "Kunde": c.h_customer.text(), "Zeichnungsnummer": c.h_drawing.text(),
             "Dateiname Kunde": c.h_custfile.text(),
-            "Material": f"{prm.material} {fmt(prm.thickness, 2)} mm" if prm else "",
+            "Material": f"{prm.material} {fmt(prm.thickness, 3)} mm" if prm else "",
             "Material-Lieferant": c.h_supplier.text(),
-            "Teilemaße": f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "",
-            "Plattenmaße": f"{fmt(w, 0)} × {fmt(h, 0)} mm",
+            "Teilemaße": f"{fmt(ext[2] - ext[0], 3)} × {fmt(ext[3] - ext[1], 3)} mm" if ext else "",
+            "Plattenmaße": f"{fmt(w, 3)} × {fmt(h, 3)} mm",
             "Maßstab": (f"{scale_label(self.project.scale_factor)}"
                         f"{'' if self.project.scale_confirmed else ' (NICHT bestätigt!)'}") if self.project else "",
             "Besonderes": c.h_notes.text(),

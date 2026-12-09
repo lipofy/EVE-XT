@@ -83,3 +83,11 @@ def test_detection_can_be_switched_off():
     p.detect_text = False
     p.analyze()
     assert not p.text_segs and len(p.active) == len(segs)
+
+
+def test_free_standing_contours_are_separate_parts():
+    from eve_xt.core.project import G_OUTER
+    segs = [Arc((7, 7.5), 3.07, 0.0, 6.283185307179586), Arc((31, 7.5), 3.07, 0.0, 6.283185307179586)]
+    p = _project(segs)
+    assert [p.role[c.index] for c in p.contours] == [G_OUTER, G_OUTER]
+    assert p.parts_in_drawing == 2 and len(p.parts()) == 2

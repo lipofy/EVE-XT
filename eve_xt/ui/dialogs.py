@@ -5,7 +5,7 @@ import os
 import re
 from typing import List, Optional
 
-from PySide6.QtCore import QUrl, Qt
+from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QTreeWidget, QTreeWidgetItem, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
@@ -28,6 +28,8 @@ def _num_de(t: str) -> Optional[float]:
         return None
     if "," in t:
         t = t.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")                     # „1.000“ = tausend (deutsch), nicht 1,0
     try:
         return float(t)
     except ValueError:
@@ -132,14 +134,14 @@ class SettingsDialog(QDialog):
         self.gas_air = dspin(settings.gas_rates.get("Luft", 0) or 0, 0, 10000, 2, 1, "€/h")
         for g in (self.gas_n2, self.gas_o2, self.gas_air):
             g.setSpecialValueText("= Standard")
-        self.pierce = dspin(settings.pierce_time, 0, 600, 2, 0.1, "s")
-        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 0, 10, "s")
+        self.pierce = dspin(settings.pierce_time, 0, 600, 3, 0.1, "s")
+        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 3, 10, "s")
         self.takt.setToolTip("Rohplatte einlegen und nach dem Schneiden samt aller Teile herausnehmen")
-        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 2, 1, "s")
+        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 3, 1, "s")
         self.post_par = QCheckBox("Nachbearbeitung läuft während des Schneidens "
                                   "(nur die Zeit darüber hinaus berechnen)")
         self.post_par.setChecked(settings.post_parallel)
-        self.factor = dspin(settings.factor, 0, 100, 2, 0.05)
+        self.factor = dspin(settings.factor, 0, 100, 3, 0.05)
         self.rounding = QComboBox()
         self.rounding.addItem("wie Excel (aufrunden je Schritt)", "excel")
         self.rounding.addItem("exakt (erst am Ende runden)", "exakt")
@@ -187,8 +189,8 @@ class SettingsDialog(QDialog):
         v.addLayout(row)
         f2 = QFormLayout()
         self.default_plate = QLineEdit(settings.default_plate)
-        self.margin = dspin(settings.margin, 0, 1000, 1, 0.5, "mm")
-        self.gap = dspin(settings.gap, 0, 1000, 1, 0.5, "mm")
+        self.margin = dspin(settings.margin, 0, 1000, 3, 0.5, "mm")
+        self.gap = dspin(settings.gap, 0, 1000, 3, 0.5, "mm")
         f2.addRow("Standardformat (Name)", self.default_plate)
         f2.addRow("Rand zur Plattenkante", self.margin)
         f2.addRow("Abstand zwischen Teilen", self.gap)
@@ -297,8 +299,11 @@ class ParamsDialog(QDialog):
         lay.addLayout(row)
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        hh = self.table.horizontalHeader()
+        hh.setHighlightSections(False)              # fette Überschrift würde abgeschnitten
+        hh.setMinimumSectionSize(60)
+        hh.setSectionResizeMode(QHeaderView.Interactive)   # Breite von Hand verstellbar
+        hh.setStretchLastSection(False)
         self.table.setSortingEnabled(False)
         lay.addWidget(self.table, 1)
         self.err = QLabel("")
@@ -319,26 +324,67 @@ class ParamsDialog(QDialog):
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self.table.itemChanged.connect(self._edited)
         self._load()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, "_spread", False):         # Restbreite an „Kommentar“ geben
+            self._spread = True
+            t = self.table
+            used = sum(t.columnWidth(c) for c in range(t.columnCount()) if c != 6)
+            free = t.viewport().width() - used - 2
+            t.setColumnWidth(6, max(t.columnWidth(6), free))
+
+    def _edited(self, it):
+        # Material oder Stärke geändert → neu einsortieren (nach dem Bearbeiten)
+        if it.column() in (0, 1):
+            row = it.row()
+            pid = self.table.item(row, 0).data(Qt.UserRole) if self.table.item(row, 0) else None
+            QTimer.singleShot(0, lambda: self._resort(pid))
+
+    def _resort(self, pid):
+        if self._sync():
+            self._fill(focus_id=pid)
 
     def _load(self):
         self.params, errors = P.load_all_params(self.settings)
         self.err.setText("<br>".join(errors))
         self._fill()
 
-    def _fill(self):
+    @staticmethod
+    def _sort_key(p):
+        return ((p.material or "").strip().casefold(), p.thickness or 0.0, p.gas or "",
+                p.source != "Programm")
+
+    def _fill(self, focus_id=None):
+        """Tabelle neu aufbauen – immer nach Material (dann Stärke, Gas) sortiert."""
+        self.params.sort(key=self._sort_key)
+        self.table.blockSignals(True)
         self.table.setRowCount(0)
         for p in self.params:
             self._append(p)
+        self.table.blockSignals(False)
         self._apply_filter()
+        if focus_id is not None:
+            for r in range(self.table.rowCount()):
+                if self.table.item(r, 0).data(Qt.UserRole) == focus_id:
+                    self.table.selectRow(r)
+                    self.table.scrollToItem(self.table.item(r, 0))
+                    break
+        if not getattr(self, "_sized", False):     # Startbreite: Inhalt und Überschrift lesbar
+            self.table.resizeColumnsToContents()
+            for col in range(self.table.columnCount()):
+                self.table.setColumnWidth(col, min(self.table.columnWidth(col) + 16, 320))
+            self._sized = True
 
     def _append(self, p: P.CutParam):
         r = self.table.rowCount()
         self.table.insertRow(r)
-        vals = [p.material, fmt(p.thickness, 3).rstrip("0").rstrip(","),
+        vals = [p.material, fmt(p.thickness, 3),
                 "" if p.speed is None else fmt(p.speed, 0), p.gas,
                 "" if p.pressure is None else fmt(p.pressure, 1),
-                "" if p.pierce_time is None else fmt(p.pierce_time, 2), p.comment, p.source]
+                "" if p.pierce_time is None else fmt(p.pierce_time, 3), p.comment, p.source]
         editable = p.source == "Programm"
         for c, v in enumerate(vals):
             it = QTableWidgetItem(str(v))
@@ -348,8 +394,10 @@ class ParamsDialog(QDialog):
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 it.setBackground(QColor(theme.c["alt"]))
                 it.setForeground(QColor(theme.c["muted"]))
-            if c == 2 and not p.speed:
+            if c == 2 and (not p.speed or p.speed < 10):
                 it.setBackground(QColor(theme.c["err_bg"]))
+                if p.speed:
+                    it.setToolTip("Unplausibel kleiner Vorschub – bitte prüfen.")
             self.table.setItem(r, c, it)
 
     def _apply_filter(self):
@@ -389,12 +437,12 @@ class ParamsDialog(QDialog):
 
     @staticmethod
     def _num(s: str) -> Optional[float]:
-        s = (s or "").strip().replace(" ", "")
-        if not s:
+        if not (s or "").strip():
             return None
-        if "," in s:
-            s = s.replace(".", "").replace(",", ".")
-        return float(s)
+        v = _num_de(s)
+        if v is None:
+            raise ValueError(s)
+        return v
 
     def _sync(self) -> bool:
         by_id = {p.id: p for p in self.params}

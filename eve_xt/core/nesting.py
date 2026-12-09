@@ -37,8 +37,13 @@ class NestResult:
     shape: Optional[BaseGeometry] = None   # gedrehter, auf (0,0) normierter Umriss
     usable: Tuple[float, float] = (0.0, 0.0)
     utilization: float = 0.0               # Flächennutzung der Platte (0..1)
+    per_unit: int = 1                      # Teile je angeordneter Einheit (Satz verschiedener Teile)
     # zusätzlich in Reststreifen gelegte Teile: (Umriss, Positionen)
     extra: List[Tuple[BaseGeometry, List[Tuple[float, float]]]] = field(default_factory=list)
+
+    @property
+    def pieces(self) -> int:
+        return self.count * self.per_unit
 
     @property
     def extra_count(self) -> int:
@@ -51,6 +56,9 @@ class NestResult:
         if self.extra_count:
             rot += f", davon {self.extra_count} im Reststreifen"
         use = f"{self.utilization * 100:.1f}".replace(".", ",")
+        if self.per_unit > 1:
+            return (f"{self.count} Sätze × {self.per_unit} Teile = {self.pieces} Stück – "
+                    f"{self.strategy}{rot}, Flächennutzung {use} %")
         return f"{self.count} Stück – {self.strategy}{rot}, Flächennutzung {use} %"
 
 
@@ -231,11 +239,96 @@ def _fill_rest(best: NestResult, outline, W, H, gap, rotations, offsets):
     return best_n, best_extra
 
 
-def gap_hint(outline: BaseGeometry, plate_w: float, plate_h: float, margin: float,
+def _same_shape(a: BaseGeometry, b: BaseGeometry, tol: float = 0.005) -> bool:
+    """Gleiche Form (verschoben/gedreht)? Vergleich über Fläche, Umfang und kleinstes Rechteck."""
+    def close(x, y):
+        return abs(x - y) <= tol * max(abs(x), abs(y), 1e-9)
+
+    if not (close(a.area, b.area) and close(a.length, b.length)):
+        return False
+    def dims(g):
+        r = g.minimum_rotated_rectangle
+        c = list(r.exterior.coords)
+        d1, d2 = math.dist(c[0], c[1]), math.dist(c[1], c[2])
+        return sorted((d1, d2))
+    da, db = dims(a), dims(b)
+    return close(da[0], db[0]) and close(da[1], db[1])
+
+
+def _upright(g: BaseGeometry) -> BaseGeometry:
+    """Teil so drehen, dass es das kleinste Rechteck braucht (lange Seite waagerecht)."""
+    try:
+        (x0, y0), (x1, y1), (x2, y2) = list(g.minimum_rotated_rectangle.exterior.coords)[:3]
+        if math.dist((x0, y0), (x1, y1)) >= math.dist((x1, y1), (x2, y2)):
+            a = math.degrees(math.atan2(y1 - y0, x1 - x0))
+        else:
+            a = math.degrees(math.atan2(y2 - y1, x2 - x1))
+        g = affinity.rotate(g, -a, origin=(0, 0))
+    except Exception:
+        pass
+    minx, miny, _, _ = g.bounds
+    return affinity.translate(g, -minx, -miny)
+
+
+def _kit(parts: List[BaseGeometry], gap: float) -> BaseGeometry:
+    """Verschiedene Teile eng zu einem Satz zusammenlegen (Regal-Packung), statt den
+    Abstand aus der Zeichnung zu übernehmen. Gewählt wird der Satz mit dem kleinsten Rechteck."""
+    from shapely.ops import unary_union
+    items = []
+    for g in parts:
+        u = _upright(g)
+        _, _, w, h = u.bounds
+        items.append((u, w, h))
+    items.sort(key=lambda t: -t[2])
+    total = sum((w + gap) * (h + gap) for _, w, h in items)
+    widest = max(w for _, w, _ in items)
+    targets = {widest, sum(w + gap for _, w, _ in items)}
+    for k in (0.7, 1.0, 1.4, 2.0, 3.0):
+        targets.add(max(widest, math.sqrt(total) * k))
+    best, best_area = None, None
+    for target in sorted(targets):
+        x = y = shelf = 0.0
+        placed = []
+        for g, w, h in items:
+            if x > 0 and x + w > target + 1e-9:
+                y += shelf + gap
+                x, shelf = 0.0, 0.0
+            placed.append(affinity.translate(g, x, y))
+            x += w + gap
+            shelf = max(shelf, h)
+        u = unary_union(placed)
+        minx, miny, maxx, maxy = u.bounds
+        area = (maxx - minx) * (maxy - miny)
+        if best_area is None or area < best_area - 1e-9:
+            best, best_area = u, area
+    return best
+
+
+def nest_parts(parts: List[BaseGeometry], plate_w: float, plate_h: float,
+               margin: float = 5.0, gap: float = 5.0, **kw) -> NestResult:
+    """Einzelteile einer Zeichnung anordnen. Jede freistehende Kontur ist ein eigenes Teil.
+
+    - Alle Teile gleich: das Einzelteil wird angeordnet (Stück = Anzahl Teile).
+    - Verschiedene Teile: sie werden eng zu einem Satz gepackt und der Satz wird angeordnet
+      (Stück = Sätze × Teile je Satz).
+    """
+    parts = [g for g in parts if g is not None and not g.is_empty]
+    if not parts:
+        return nest(None, plate_w, plate_h, margin, gap, **kw)
+    if len(parts) == 1 or all(_same_shape(parts[0], g) for g in parts[1:]):
+        return nest(parts[0], plate_w, plate_h, margin, gap, **kw)
+    r = nest(_kit(parts, gap), plate_w, plate_h, margin, gap, **kw)
+    r.per_unit = len(parts)
+    return r
+
+
+def gap_hint(parts, plate_w: float, plate_h: float, margin: float,
              gap: float, count: int, min_gap: float = 1.0, step: float = 0.5,
              stop=None, **kw) -> Optional[Tuple[float, int]]:
     """Größter kleinerer Abstand (Raster 0,5 mm, mindestens min_gap), mit dem mehr Teile
-    auf die Platte passen. None, wenn auch der kleinste Abstand nichts bringt."""
+    auf die Platte passen. parts: ein Umriss oder eine Liste von Einzelteilen.
+    count = bisherige Stückzahl (Teile). None, wenn auch der kleinste Abstand nichts bringt."""
+    plist = parts if isinstance(parts, (list, tuple)) else [parts]
     hi_k = math.ceil((gap - 1e-9) / step) - 1          # größter Kandidat < gap
     lo_k = math.ceil((min_gap - 1e-9) / step)
     if hi_k < lo_k:
@@ -246,7 +339,7 @@ def gap_hint(outline: BaseGeometry, plate_w: float, plate_h: float, margin: floa
         if stop is not None and stop():
             raise InterruptedError
         if k not in cache:
-            cache[k] = nest(outline, plate_w, plate_h, margin, k * step, **kw).count
+            cache[k] = nest_parts(plist, plate_w, plate_h, margin, k * step, **kw).pieces
         return cache[k]
 
     if n(lo_k) <= count:
@@ -259,3 +352,20 @@ def gap_hint(outline: BaseGeometry, plate_w: float, plate_h: float, margin: floa
         else:
             hi = mid - 1
     return lo * step, n(lo)
+
+
+def gap_options(parts, plate_w: float, plate_h: float, margin: float, gaps, stop=None,
+                **kw) -> List[Tuple[float, int]]:
+    """Stückzahl für mehrere Abstände (größter zuerst). Zurück nur die Abstände, ab denen
+    sich die Stückzahl ändert – zum Auswählen durch den Benutzer."""
+    plist = parts if isinstance(parts, (list, tuple)) else [parts]
+    rows = []
+    for g in sorted(set(gaps), reverse=True):
+        if stop is not None and stop():
+            raise InterruptedError
+        rows.append((g, nest_parts(plist, plate_w, plate_h, margin, g, **kw).pieces))
+    out = []
+    for g, n in rows:
+        if not out or n != out[-1][1]:
+            out.append((g, n))
+    return out

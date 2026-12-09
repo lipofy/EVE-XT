@@ -100,6 +100,8 @@ class Project:
                 self._analyze()
 
     def _analyze(self) -> None:
+        self.__dict__.pop("_view_ext", None)
+        self.__dict__.pop("_ext_cache", None)
         segs = self.drawing.segments
         enabled = [i for i in range(len(segs)) if self.is_enabled(i)]
         self.dups = find_duplicates(segs, enabled)
@@ -277,12 +279,14 @@ class Project:
                 top.append(c)
             else:
                 self.role[c.index] = G_INNER
+        # Jede freistehende geschlossene Kontur ist ein eigenes Teil (= Außenkontur).
+        # Ist von Hand eine Außenkontur festgelegt, gelten die übrigen als Innenkonturen.
         manual_outer = any(g == G_OUTER for g in manual.values())
-        n_outer = 0 if manual_outer else max(int(self.parts_in_drawing or 1), 1)
         top.sort(key=lambda c: -(c.polygon.area if c.polygon is not None else 0.0))
-        for k, c in enumerate(top):
-            self.role[c.index] = G_OUTER if k < n_outer else G_INNER
+        for c in top:
+            self.role[c.index] = G_INNER if manual_outer else G_OUTER
         self._top = [c.index for c in top]
+        self.parts_in_drawing = max(len(self.part_contours()), 1)
 
     def small_contours(self, limit_mm: float = 3.0) -> List[int]:
         """Sehr kleine geschlossene Konturen (oft Beschriftung als Kurven)."""
@@ -365,36 +369,92 @@ class Project:
             w.insert(0, "MASSSTAB NICHT BESTÄTIGT – bitte prüfen (Außenmaß!) und bestätigen.")
         return w
 
+    def _seg_bounds(self):
+        """Begrenzungsrahmen je Element (einmal berechnet, Zeichnungseinheiten)."""
+        bb = self.__dict__.get("_bb")
+        if bb is None or len(bb) != len(self.drawing.segments):
+            bb = []
+            for s in self.drawing.segments:
+                pts = s.flatten(0.05)
+                xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+                bb.append((min(xs), min(ys), max(xs), max(ys)) if pts else None)
+            self.__dict__["_bb"] = bb
+        return bb
+
+    def _raw_extents(self, ids):
+        bb = self._seg_bounds()
+        boxes = [bb[i] for i in ids if bb[i] is not None]
+        if not boxes:
+            return None
+        return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                max(b[2] for b in boxes), max(b[3] for b in boxes))
+
     def extents(self, only_active: bool = True):
-        if only_active:   # Außenmaß des Teils: ohne Materialkontur
-            ids = [i for i in self.active if self.role.get(self.seg_contour.get(i, -1)) != G_MATERIAL]
-        else:
-            ids = range(len(self.drawing.segments))
-        xs, ys = [], []
-        for i in ids:
-            for p in self.drawing.segments[i].flatten(0.05):
-                xs.append(p[0])
-                ys.append(p[1])
-        if not xs:
+        """Außenmaß in mm. only_active: nur geschnittene Teile, ohne Materialkontur."""
+        key = ("ext", only_active, len(self.active), len(self.deleted))
+        cache = self.__dict__.setdefault("_ext_cache", {})
+        if key not in cache:
+            if only_active:
+                ids = [i for i in self.active if self.role.get(self.seg_contour.get(i, -1)) != G_MATERIAL]
+            else:
+                ids = range(len(self.drawing.segments))
+            cache[key] = self._raw_extents(ids)
+        e = cache[key]
+        if e is None:
             return None
         f = self.scale_factor
-        return min(xs) * f, min(ys) * f, max(xs) * f, max(ys) * f
+        return e[0] * f, e[1] * f, e[2] * f, e[3] * f
+
+    def view_extents(self):
+        """Rahmen aller sichtbaren (nicht gelöschten) Elemente in Zeichnungseinheiten –
+        Grundlage für den Nullpunkt der Lineale (oben links = 0/0)."""
+        e = self.__dict__.get("_view_ext")
+        if e is None:
+            segs = self.drawing.segments
+            ids = [i for i in range(len(segs)) if i not in self.deleted
+                   and self.layer_enabled.get(segs[i].layer, True)]
+            e = self._raw_extents(ids) or self._raw_extents(range(len(segs))) or (0, 0, 100, 100)
+            self.__dict__["_view_ext"] = e
+        return e
+
+    def part_contours(self) -> List[Contour]:
+        """Außenkonturen der Einzelteile: jede freistehende, geschnittene Kontur (ohne
+        Materialkontur). Sind Außenkonturen von Hand festgelegt, nur diese."""
+        cs = [c for c in self.contours if c.closed and c.polygon is not None]
+        manual = [c for c in cs if self._contour_group_manual(c) == G_OUTER]
+        if manual:
+            return manual
+        top = set(getattr(self, "_top", []))
+        out = []
+        for c in cs:
+            if c.index not in top or self._contour_group_manual(c) in (G_INNER, G_MATERIAL, G_SKIP):
+                continue
+            g = self.group(self._contour_group_manual(c) or self.role.get(c.index, G_INNER))
+            if g is None or g.cut:
+                out.append(c)
+        return out
+
+    def group_of_contour(self, c: Contour) -> str:
+        return self._contour_group_manual(c) or self.role.get(c.index, G_INNER)
+
+    def parts(self) -> list:
+        """Einzelteile als Flächen in mm (für die Anordnung auf der Platte)."""
+        from shapely import affinity
+        out = []
+        for c in self.part_contours():
+            g = c.polygon
+            if self.scale_factor != 1.0:
+                g = affinity.scale(g, xfact=self.scale_factor, yfact=self.scale_factor, origin=(0, 0))
+            out.append(g)
+        return out
 
     def outline(self):
-        # Umriss = alle geschnittenen Konturen der obersten Ebene (ohne Materialkontur)
-        top = set(getattr(self, "_top", []))
-        cut_contours = []
-        for c in self.contours:
-            if c.index in top and any(self.group(self.group_of(i)).cut for i in c.segment_ids):
-                cut_contours.append(c)
-        if not cut_contours:
+        """Alle Einzelteile zusammen (wie in der Zeichnung liegend)."""
+        parts = self.parts()
+        if not parts:
             return None
-        from shapely import affinity
         from shapely.ops import unary_union
-        geom = unary_union([c.polygon for c in cut_contours])
-        if self.scale_factor != 1.0:
-            geom = affinity.scale(geom, xfact=self.scale_factor, yfact=self.scale_factor, origin=(0, 0))
-        return geom
+        return unary_union(parts)
 
     # ------------------------------------------------------------ Speichern
     def to_dict(self) -> dict:

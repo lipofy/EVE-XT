@@ -65,3 +65,29 @@ def test_gap_hint_finds_smaller_gap():
     r = nest(box(0, 0, 98, 98), 1000, 500, margin=0, gap=5)
     assert r.count == 9 * 4
     assert gap_hint(box(0, 0, 98, 98), 1000, 500, 0, 5, r.count) == (2.5, 9 * 5)
+
+
+def test_identical_parts_are_nested_individually():
+    from eve_xt.core.nesting import nest_parts
+    a = affinity.translate(_circle(6.14), 7, 7.5)
+    b = affinity.translate(_circle(6.14), 31, 7.5)
+    single = nest(_circle(6.14), 300, 200, margin=5, gap=5)
+    r = nest_parts([a, b], 300, 200, margin=5, gap=5)
+    assert r.per_unit == 1 and r.pieces == single.count     # nicht als Paar mit Zeichnungsabstand
+
+
+def test_different_parts_are_packed_as_kit():
+    from eve_xt.core.nesting import nest_parts
+    rect = affinity.translate(box(0, 0, 60, 30), 10, 10)
+    circ = affinity.translate(_circle(30), 150, 60)          # liegt weit weg in der Zeichnung
+    r = nest_parts([rect, circ], 300, 200, margin=5, gap=5)
+    assert r.per_unit == 2
+    as_drawn = nest(rect.union(circ), 300, 200, margin=5, gap=5)
+    assert r.pieces > as_drawn.count * 2
+
+
+def test_gap_options_lists_changes_only():
+    from eve_xt.core.nesting import gap_options
+    opts = gap_options([box(0, 0, 98, 98)], 1000, 500, 0, [5.0, 4.5, 4.0, 3.0, 2.5, 2.0])
+    assert opts[0] == (5.0, 36) and (2.5, 45) in opts
+    assert all(a[1] != b[1] for a, b in zip(opts, opts[1:]))

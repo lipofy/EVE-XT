@@ -10,7 +10,7 @@ from .geometry import Arc, Ellipse, Line, Segment
 from .topology import Contour
 
 
-def de(x: float, d: int = 2) -> str:
+def de(x: float, d: int = 3) -> str:
     s = f"{x:,.{d}f}"
     return s.replace(",", "§").replace(".", ",").replace("§", ".")
 
@@ -22,7 +22,7 @@ def segment_info(seg: Segment, f: float) -> str:
         r = seg.radius * f
         if seg.is_circle:
             return f"Kreis Ø {de(2 * r, 3)} · R {de(r, 3)} · Umfang {de(L, 3)} mm"
-        return (f"Bogen R {de(r, 3)} (Ø {de(2 * r, 3)}) · {de(math.degrees(abs(seg.sweep)), 1)}° · "
+        return (f"Bogen R {de(r, 3)} (Ø {de(2 * r, 3)}) · {de(math.degrees(abs(seg.sweep)), 3)}° · "
                 f"Länge {de(L, 3)} mm")
     if isinstance(seg, Ellipse):
         a = math.hypot(*seg.major) * f

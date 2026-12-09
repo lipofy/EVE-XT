@@ -155,7 +155,7 @@ class Arc(Segment):
     def describe(self) -> str:
         if self.is_circle:
             return f"Kreis Ø {_de(2 * self.radius)}"
-        return f"Kreisbogen R {_de(self.radius)}, {_de(math.degrees(abs(self.sweep)), 2)}°"
+        return f"Kreisbogen R {_de(self.radius)}, {_de(math.degrees(abs(self.sweep)), 3)}°"
 
     def transformed(self, fn):
         # Nur für Ähnlichkeitstransformationen (Verschiebung, Drehung,

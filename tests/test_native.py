@@ -52,8 +52,8 @@ def test_corel_eps_native(tmp_path):
     # Rechteck 300 pt + 2 Kreise (Bézier-Näherung ~ 2*pi*10 pt)
     assert total == pytest.approx((300 + 2 * 2 * math.pi * 10) * PT, rel=3e-4)
     labels = {g.label: g.count for g in identical_groups(d.segments, p.contours, 1.0)}
-    assert labels.get("Kreis Ø 7,06") == 2          # 20 pt = 7,056 mm
-    assert any(l.startswith("Rechteck 35,28 × 17,64") for l in labels)
+    assert labels.get("Kreis Ø 7,057") == 2          # 20 pt = 7,056 mm (Bézier-Näherung)
+    assert any(l.startswith("Rechteck 35,278 × 17,639") for l in labels)
 
 
 def test_ai_native_with_layers_and_fill():
