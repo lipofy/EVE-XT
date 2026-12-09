@@ -1,16 +1,16 @@
-"""Hauptfenster."""
+"""Hauptfenster: Werkzeugpalette links, Zeichnung in der Mitte, Messen/Kalkulation rechts."""
 from __future__ import annotations
 
 import json
 import os
 import uuid
-from typing import Optional
+from typing import List, Optional
 
-from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QLabel,
-                               QMainWindow, QMessageBox, QTabWidget, QToolBar, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+                               QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
+                               QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from .. import __version__
 from ..core import params as P
@@ -19,32 +19,40 @@ from ..core.importers import FILE_FILTER, load_drawing
 from ..core.nesting import nest
 from ..core.project import GROUP_COLORS, CutGroup, Project
 from ..core.scale import scale_label
-from .canvas import DrawingView
+from .canvas import DELETE, PAN, SELECT, DrawingView
 from .dialogs import CalibrateDialog, ParamsDialog, SettingsDialog
-from .panels import CalcPanel, DrawingPanel, GroupsPanel, PlatePanel, _scroll
+from .icons import icon
+from .panels import SidePanel
 from .report import export_pdf
+from .theme import theme
 from .widgets import fmt
 
-PROJECT_FILTER = "Schneiden-Kalkulation (*.skalk)"
+APP = "Schneiden-Kalkulation"
+EXT = ".grue"
+PROJECT_FILTER = f"Schneiden-Kalkulation (*{EXT})"
 
-HELP = """<h3>Bedienung</h3>
+HELP = """<h3>Schnelles Messen</h3>
 <ol>
-<li><b>Datei laden:</b> DXF, PDF, AI oder EPS in das Fenster ziehen oder Strg+O.</li>
-<li><b>Prüfen:</b> Links Maßstab und Außenmaß kontrollieren. Bei PDF/AI/EPS den Maßstab
-bestätigen oder <i>Kalibrieren</i> (Element mit bekanntem Maß anklicken → Sollmaß eingeben).</li>
-<li><b>Auswählen &amp; Gruppieren:</b> Klick = ganze Kontur, Alt+Klick = Einzelelement,
-Shift+Klick = hinzufügen/entfernen, Rahmen ziehen = alles darin, Strg+A = alles, Esc = nichts.
-Rechtsklick = Auswahl einer Schnittgruppe zuweisen. Innen-/Außenkonturen werden automatisch erkannt.</li>
-<li><b>Platte:</b> Format wählen – Stück pro Platte wird automatisch berechnet (Raster oder versetzt).</li>
-<li><b>Kalkulation:</b> Material/Stärke wählen – Vorschub, Gas und Druck kommen aus der Parameterliste.
-EK, Faktor, Zeiten eintragen → Preis pro Platte und Stück. Strg+P = PDF-Kalkulationsblatt.</li>
+<li><b>Datei hineinziehen</b> (DXF, CAD, PDF, AI, SVG, EPS, PS) oder Strg+O.</li>
+<li>Rechts steht sofort die <b>Schnittlänge gesamt</b> und die Liste <b>gleicher Elemente</b>
+(z.B. „12× Kreis Ø 5,000“). Zeile anklicken = diese Elemente werden markiert.</li>
+<li><b>Markieren</b> (V): Element anklicken – mit <b>Shift</b> weitere dazu. Die Längen der markierten
+Elemente werden addiert. Beim Überfahren mit der Maus stehen Länge, Ø und Radius direkt am Mauszeiger.
+<b>Entf</b> löscht die Markierten. Alt+Klick = nur ein Einzelelement statt der ganzen Kontur.</li>
+<li><b>Löschen</b> (E): Was man anklickt, ist weg. Rahmen ziehen = alles darin weg.</li>
+<li><b>Rückgängig</b> Strg+Z · <b>Wiederholen</b> Strg+Y.</li>
 </ol>
-<p><b>Ansicht:</b> Mausrad = Zoom, mittlere Maustaste ziehen = verschieben, F = alles zeigen.</p>
-<h3>Begriffe</h3>
-<p><b>Umfang pro Platte</b> = Gesamtlänge aller Schneidlinien aller Teile einer Platte.<br>
-<b>Einstechzeit</b> = Einstiche × Zeit je Einstich (jede Kontur = 1 Einstich).<br>
-<b>Taktzeit</b> = Handhabung (Platte einlegen, Teile entnehmen …), mit eigenem Stundensatz.<br>
-<b>VK Material</b> = Verkaufspreis Material = EK × Faktor.</p>"""
+<p><b>Ansicht:</b> Mausrad = Zoom · Mausrad gedrückt halten und ziehen = verschieben ·
+F = alles zeigen.</p>
+<h3>Kalkulation</h3>
+<p>Oben rechts auf <b>Kalkulation</b> umschalten: Material und Stärke wählen (Vorschub, Gas, Druck kommen
+aus der Parameterliste), Platte wählen – Stück pro Platte wird automatisch berechnet – EK und Faktor
+eintragen. Unten steht der Preis pro Stück. Strg+P = PDF-Kalkulationsblatt.</p>
+<p><b>Ein- und Auslegen (Taktzeit)</b> = Zeit je Platte: Rohplatte einlegen und nach dem Schneiden samt
+aller Teile herausnehmen.<br>
+<b>Nachbearbeitung</b> läuft während des Schneidens der nächsten Platte – berechnet wird nur die Zeit,
+die länger dauert als das Lasern (abschaltbar).<br>
+<b>Einstechzeit</b> = Einstiche × Zeit je Einstich (jede geschlossene Kontur = 1 Einstich).</p>"""
 
 
 class MainWindow(QMainWindow):
@@ -55,121 +63,236 @@ class MainWindow(QMainWindow):
         self.project: Optional[Project] = None
         self.result = None
         self.project_file: Optional[str] = None
-        self.setWindowTitle(f"Schneiden-Kalkulation {__version__}")
+        self.undo_stack: List[dict] = []
+        self.redo_stack: List[dict] = []
+        self.setWindowTitle(APP)
         self.resize(1500, 920)
+        self.setAcceptDrops(True)
 
+        # Mitte: Hinweisleiste + Zeichnung
         self.view = DrawingView()
-        self.setCentralWidget(self.view)
+        self.banner = QFrame()
+        self.banner.setObjectName("banner")
+        bl = QHBoxLayout(self.banner)
+        bl.setContentsMargins(12, 6, 8, 6)
+        self.banner_text = QLabel()
+        self.banner_text.setWordWrap(True)
+        self.banner_ok = QPushButton("Maßstab stimmt")
+        self.banner_ok.setObjectName("primary")
+        self.banner_cal = QPushButton("Kalibrieren …")
+        bl.addWidget(self.banner_text, 1)
+        bl.addWidget(self.banner_ok)
+        bl.addWidget(self.banner_cal)
+        self.banner.setVisible(False)
+        center = QWidget()
+        cl = QVBoxLayout(center)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.banner)
+        cl.addWidget(self.view, 1)
 
-        self.dpanel = DrawingPanel()
-        dock = QDockWidget("Zeichnung", self)
-        dock.setObjectName("dock_drawing")
-        dock.setWidget(_scroll(self.dpanel))
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        dock.setMinimumWidth(320)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
-
-        self.gpanel = GroupsPanel()
-        self.ppanel = PlatePanel(self.settings)
-        self.cpanel = CalcPanel(self.settings)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self.gpanel, "1 · Auswahl && Gruppen")
-        self.tabs.addTab(_scroll(self.ppanel), "2 · Platte")
-        self.tabs.addTab(self.cpanel, "3 · Kalkulation")
-        right = QWidget()
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.tabs, 1)
-        self.summary = QLabel()
-        self.summary.setTextFormat(Qt.RichText)
-        self.summary.setStyleSheet("background:#263238; color:white; padding:10px; font-size:11pt;")
-        self.summary.setWordWrap(True)
-        rl.addWidget(self.summary)
-        dock = QDockWidget("Kalkulation", self)
-        dock.setObjectName("dock_calc")
-        dock.setWidget(right)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        dock.setMinimumWidth(470)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.side = SidePanel(self.settings)
+        self.side.setMinimumWidth(360)
+        self.measure = self.side.measure
+        self.calc = self.side.calc
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(center)
+        split.addWidget(self.side)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
+        split.setSizes([1060, 430])
+        split.setChildrenCollapsible(False)
+        self.split = split
+        self.setCentralWidget(split)
 
         self.status = QLabel("Bereit.")
         self.statusBar().addWidget(self.status, 1)
 
-        self._build_actions()
+        self._build_toolbars()
         self.nest_timer = QTimer(self)
         self.nest_timer.setSingleShot(True)
         self.nest_timer.setInterval(250)
         self.nest_timer.timeout.connect(self._run_nest)
 
         # Signale
-        self.view.fileDropped.connect(self.open_path)
-        self.view.selectionChanged.connect(self._selection_changed)
-        self.view.hoverChanged.connect(self._hover)
-        self.view.assignRequested.connect(self._assign)
-        self.dpanel.optionsChanged.connect(self._reanalyze)
-        self.dpanel.scaleChanged.connect(self._scale_changed)
-        self.dpanel.calibrateRequested.connect(self._calibrate)
-        self.gpanel.assign.connect(self._assign)
-        self.gpanel.newGroupFromSelection.connect(self._new_group)
-        self.gpanel.resetAuto.connect(self._reset_groups)
-        self.gpanel.groupsChanged.connect(self._groups_changed)
-        self.ppanel.changed.connect(self.nest_timer.start)
-        self.ppanel.pppChanged.connect(self.recalc)
-        self.cpanel.changed.connect(self.recalc)
+        v = self.view
+        v.fileDropped.connect(self.open_path)
+        v.selectionChanged.connect(self._selection_changed)
+        v.hoverChanged.connect(self._hover)
+        v.deleteRequested.connect(self.delete_ids)
+        v.assignRequested.connect(self._assign)
+        v.newGroupRequested.connect(self._new_group)
+        m = self.measure
+        m.selectContours.connect(self._select_contours)
+        m.selectAll.connect(v.select_all)
+        m.deleteSelection.connect(lambda: self.delete_ids(set(v.selected)))
+        m.scaleChanged.connect(self._scale_changed)
+        m.calibrateRequested.connect(self._calibrate)
+        m.optionsChanged.connect(self._options_changed)
+        c = self.calc
+        c.changed.connect(self.recalc)
+        c.nestChanged.connect(self.nest_timer.start)
+        c.groupsChanged.connect(self._groups_changed)
+        self.banner_ok.clicked.connect(self._confirm_scale)
+        self.banner_cal.clicked.connect(self._calibrate)
+        theme.changed.connect(self._theme_changed)
 
-        self.cpanel.set_params(self.params)
-        self.gpanel.set_params(self.params)
-        self.cpanel.set_has_drawing(False)
-        self.ppanel.auto.setChecked(False)
-        self.ppanel.ppp.setValue(54)
+        c.set_params(self.params)
+        c.set_project(None)
         self.recalc()
-        qs = QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation")
-        if qs.value("state"):
-            self.restoreState(qs.value("state"))
+        qs = QSettings(APP, APP)
+        if qs.value("geometry"):
+            self.restoreGeometry(qs.value("geometry"))
+        if qs.value("split"):
+            self.split.restoreState(qs.value("split"))
+        self._theme_changed()
+        self._update_undo()
         if self.param_errors:
             QTimer.singleShot(300, lambda: QMessageBox.warning(
                 self, "Schneidparameter", "\n".join(self.param_errors)))
 
-    # ------------------------------------------------------------ Aktionen
-    def _build_actions(self):
-        tb = QToolBar("Werkzeuge")
-        tb.setObjectName("toolbar")
-        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.addToolBar(tb)
+    # ------------------------------------------------------------ Werkzeuge
+    def _build_toolbars(self):
+        # oben: Datei & Programm
+        top = QToolBar("Datei")
+        top.setObjectName("top")
+        top.setMovable(False)
+        top.setIconSize(QSize(20, 20))
+        top.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.addToolBar(Qt.TopToolBarArea, top)
+        self.icon_actions = []
 
-        def act(text, slot, key=None, tip=None):
+        def act(bar, ico, text, slot, key=None, tip=None, checkable=False):
             a = QAction(text, self)
             if key:
                 a.setShortcut(QKeySequence(key))
-            if tip:
-                a.setToolTip(tip)
-            a.triggered.connect(slot)
-            tb.addAction(a)
+                a.setShortcutContext(Qt.WindowShortcut)
+            a.setToolTip(f"{tip or text}" + (f"  ({QKeySequence(key).toString(QKeySequence.NativeText)})"
+                                              if key else ""))
+            a.setCheckable(checkable)
+            if slot:
+                a.triggered.connect(slot)
+            bar.addAction(a)
+            self.icon_actions.append((a, ico))
             return a
 
-        act("Datei öffnen", self.open_dialog, "Ctrl+O", "DXF, PDF, AI, EPS öffnen (Strg+O)")
-        act("Kalkulation laden", self.load_project, "Ctrl+L")
-        act("Kalkulation speichern", self.save_project, "Ctrl+S")
-        act("PDF-Kalkulationsblatt", self.export_report, "Ctrl+P")
-        tb.addSeparator()
-        act("Alles zeigen", self.view.fit, None, "Taste F")
-        act("Alles auswählen", self.view.select_all)
-        act("Kalibrieren", self._calibrate)
-        tb.addSeparator()
-        act("Schneidparameter", self.edit_params)
-        act("Einstellungen", self.edit_settings)
-        act("Hilfe", lambda: QMessageBox.information(self, "Hilfe", HELP), "F1")
+        act(top, "open", "Öffnen", self.open_dialog, "Ctrl+O", "Zeichnung öffnen")
+        act(top, "save", "Speichern", self.save_project, "Ctrl+S", "Kalkulation speichern")
+        act(top, "load", "Laden", self.load_project, "Ctrl+L", "Kalkulation laden")
+        act(top, "pdf", "PDF", self.export_report, "Ctrl+P", "PDF-Kalkulationsblatt erstellen")
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        top.addWidget(spacer)
+        self.theme_btn = QToolButton()
+        self.theme_btn.setText("Darstellung")
+        self.theme_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.theme_btn.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.theme_btn)
+        self.theme_group = QActionGroup(self)
+        for label, key in (("wie Windows", "system"), ("Hell", "light"), ("Dunkel", "dark")):
+            a = menu.addAction(label)
+            a.setCheckable(True)
+            a.setData(key)
+            a.setChecked(self.settings.theme == key)
+            self.theme_group.addAction(a)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+        self.theme_btn.setMenu(menu)
+        top.addWidget(self.theme_btn)
+        act(top, "params", "Schneidparameter", self.edit_params)
+        act(top, "settings", "Einstellungen", self.edit_settings)
+        act(top, "help", "Hilfe", self.show_help, "F1")
+
+        # links: Werkzeugpalette
+        pal = QToolBar("Werkzeuge")
+        pal.setObjectName("palette")
+        pal.setMovable(False)
+        pal.setOrientation(Qt.Vertical)
+        pal.setIconSize(QSize(26, 26))
+        pal.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.addToolBar(Qt.LeftToolBarArea, pal)
+        self.tools = QActionGroup(self)
+        self.a_select = act(pal, "select", "Markieren", lambda: self.set_tool(SELECT), "V",
+                            "Markieren – Klick, Shift+Klick für mehrere, Entf löscht", True)
+        self.a_delete = act(pal, "delete", "Löschen", lambda: self.set_tool(DELETE), "E",
+                            "Löschen – angeklickte Elemente sind weg", True)
+        self.a_pan = act(pal, "pan", "Verschieben", lambda: self.set_tool(PAN), "H",
+                         "Verschieben (geht auch immer mit gedrücktem Mausrad)", True)
+        for a in (self.a_select, self.a_delete, self.a_pan):
+            self.tools.addAction(a)
+        self.a_select.setChecked(True)
+        pal.addSeparator()
+        self.a_undo = act(pal, "undo", "Rückgängig", self.undo, "Ctrl+Z")
+        self.a_redo = act(pal, "redo", "Wiederholen", self.redo, "Ctrl+Y")
+        redo2 = QAction(self)
+        redo2.setShortcut(QKeySequence("Ctrl+Shift+Z"))
+        redo2.triggered.connect(self.redo)
+        self.addAction(redo2)
+        pal.addSeparator()
+        act(pal, "fit", "Alles zeigen", self.view.fit, "F")
+        act(pal, "calibrate", "Kalibrieren", self._calibrate, None,
+            "Maßstab kalibrieren – Element mit bekanntem Maß markieren")
+        sel_all = QAction(self)
+        sel_all.setShortcut(QKeySequence("Ctrl+A"))
+        sel_all.triggered.connect(self.view.select_all)
+        self.addAction(sel_all)
+
+    def set_tool(self, tool: str):
+        self.view.set_tool(tool)
+        {SELECT: self.a_select, DELETE: self.a_delete, PAN: self.a_pan}[tool].setChecked(True)
+        self.status.setText({SELECT: "Markieren: Klick = Kontur · Shift+Klick = mehrere · Alt+Klick = "
+                                     "Einzelelement · Rahmen ziehen · Entf = löschen",
+                             DELETE: "Löschen: Klick = Kontur weg · Alt+Klick = nur Element · "
+                                     "Rahmen = alles darin weg · Strg+Z = rückgängig",
+                             PAN: "Verschieben: ziehen mit linker Maustaste · Mausrad = Zoom"}[tool])
+        self.view.setFocus()
+
+    # ------------------------------------------------------------ Theme
+    def set_theme(self, mode: str):
+        self.settings.theme = mode
+        try:
+            P.save_settings(self.settings)
+        except OSError:
+            pass
+        theme.apply(QApplication.instance(), mode)
+
+    def _theme_changed(self):
+        col = theme.c["text"]
+        for a, ico in self.icon_actions:
+            a.setIcon(icon(ico, col))
+        self.theme_btn.setIcon(icon("theme", col))
+        for a in self.theme_group.actions():
+            a.setChecked(a.data() == theme.mode)
+        self.view.apply_theme()
+        self.measure.refresh()
+        self.calc.rebuild_groups()
+        self.calc._notes()
+        self.calc.preview.update()
+        if self.result:
+            self.side.result.set_result(self.result, self.calc.pieces_per_plate(), self.calc.qty.value())
+
+    def show_help(self):
+        m = QMessageBox(QMessageBox.NoIcon, "Hilfe", HELP, QMessageBox.NoButton, self)
+        m.addButton("Schließen", QMessageBox.AcceptRole)
+        m.exec()
 
     # ------------------------------------------------------------ Laden
     def open_dialog(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Vektordatei öffnen", self._last_dir(), FILE_FILTER)
+        f, _ = QFileDialog.getOpenFileName(self, "Zeichnung öffnen", self._last_dir(), FILE_FILTER)
         if f:
             self.open_path(f)
 
     def _last_dir(self) -> str:
-        return QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").value("last_dir", os.path.expanduser("~"))
+        return QSettings(APP, APP).value("last_dir", os.path.expanduser("~"))
+
+    def dragEnterEvent(self, e):
+        self.view.dragEnterEvent(e)
+
+    def dropEvent(self, e):
+        self.view.dropEvent(e)
 
     def open_path(self, path: str, project_state: Optional[dict] = None) -> bool:
+        if path.lower().endswith(EXT):
+            return self.load_project(path)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             d = load_drawing(path)
@@ -181,26 +304,82 @@ class MainWindow(QMainWindow):
             p = Project(d, snap_tol=self.settings.snap_tol)
             if project_state:
                 p.apply_dict(project_state)
-            elif d.scale_hints and not d.scale_reliable:
-                pass  # Vorschläge werden angezeigt, Übernahme durch den Nutzer
+                p.analyze()
             self.project = p
-            self.project_file = None if project_state is None else self.project_file
-            QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").setValue("last_dir", os.path.dirname(path))
+            if project_state is None:
+                self.project_file = None
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self._update_undo()
+            QSettings(APP, APP).setValue("last_dir", os.path.dirname(path))
             self.view.set_project(p)
-            self.dpanel.set_project(p)
-            self.gpanel.set_project(p)
-            self.cpanel.set_has_drawing(True)
-            if not project_state:
-                self.ppanel.auto.setChecked(True)
-                if not self.cpanel.h_custfile.text():
-                    self.cpanel.h_custfile.setText(os.path.basename(path))
-            self.setWindowTitle(f"{os.path.basename(path)} – Schneiden-Kalkulation")
+            self.measure.set_project(p)
+            self.calc.set_project(p)
+            if not project_state and not self.calc.h_custfile.text():
+                self.calc.h_custfile.setText(os.path.basename(path))
+            self.setWindowTitle(f"{os.path.basename(path)} – {APP}")
+            self._update_banner()
             self._run_nest()
-            self.tabs.setCurrentIndex(0)
+            self.set_tool(SELECT)
             self.status.setText(f"Geladen: {path}")
         finally:
             QApplication.restoreOverrideCursor()
         return True
+
+    # ------------------------------------------------------------ Rückgängig / Wiederholen
+    def _snapshot(self) -> dict:
+        p = self.project
+        return dict(deleted=set(p.deleted), assignment=dict(p.assignment),
+                    groups=[CutGroup(**vars(g)) for g in p.groups])
+
+    def _push_undo(self):
+        if not self.project:
+            return
+        self.undo_stack.append(self._snapshot())
+        del self.undo_stack[:-200]
+        self.redo_stack.clear()
+        self._update_undo()
+
+    def _restore(self, snap: dict):
+        p = self.project
+        p.deleted = set(snap["deleted"])
+        p.assignment = dict(snap["assignment"])
+        p.groups = snap["groups"]
+        self.view.selected = set()
+        self._reanalyze()
+        self.calc.rebuild_groups()
+
+    def undo(self):
+        if not self.project or not self.undo_stack:
+            return
+        self.redo_stack.append(self._snapshot())
+        self._restore(self.undo_stack.pop())
+        self._update_undo()
+        self.status.setText("Rückgängig gemacht.")
+
+    def redo(self):
+        if not self.project or not self.redo_stack:
+            return
+        self.undo_stack.append(self._snapshot())
+        self._restore(self.redo_stack.pop())
+        self._update_undo()
+        self.status.setText("Wiederhergestellt.")
+
+    def _update_undo(self):
+        self.a_undo.setEnabled(bool(self.undo_stack))
+        self.a_redo.setEnabled(bool(self.redo_stack))
+
+    def delete_ids(self, ids):
+        p = self.project
+        ids = set(ids or ()) - (p.deleted if p else set())
+        if not p or not ids:
+            return
+        self._push_undo()
+        L = p.length_of(ids)
+        p.deleted |= ids
+        self.view.selected -= ids
+        self._reanalyze()
+        self.status.setText(f"{len(ids)} Element(e) gelöscht ({fmt(L, 3)} mm) – Strg+Z macht es rückgängig.")
 
     # ------------------------------------------------------------ Änderungen
     def _reanalyze(self):
@@ -209,107 +388,150 @@ class MainWindow(QMainWindow):
         self.project.analyze()
         self.view.selected &= set(self.project.active)
         self.view.refresh_styles()
-        self.dpanel.refresh()
-        self.gpanel.update_stats()
+        self.measure.refresh()
+        self.calc.update_group_stats()
         self._selection_changed()
         self.nest_timer.start()
 
+    def _options_changed(self):
+        self._reanalyze()
+
     def _scale_changed(self):
-        self.dpanel.refresh()
-        self.gpanel.update_stats()
+        self.measure.refresh()
+        self.calc.update_group_stats()
         self._selection_changed()
+        self._update_banner()
         self.nest_timer.start()
+
+    def _confirm_scale(self):
+        if self.project:
+            self.project.scale_confirmed = True
+            self._scale_changed()
+
+    def _update_banner(self):
+        p = self.project
+        if not p or p.scale_confirmed:
+            self.banner.setVisible(False)
+            return
+        ext = p.extents()
+        dims = f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "–"
+        self.banner_text.setText(f"<b>Maßstab prüfen:</b> Bei dieser Datei ist die Größe nicht sicher. "
+                                 f"Ist das Teil wirklich <b>{dims}</b> groß?")
+        self.banner.setVisible(True)
 
     def _groups_changed(self):
         self.view.refresh_styles()
-        self.gpanel.update_stats()
-        self.dpanel.refresh()
+        self.calc.update_group_stats()
+        self.measure.refresh()
         self.nest_timer.start()
 
     def _assign(self, gid: str):
         if not self.project or not self.view.selected or not gid:
             return
+        self._push_undo()
         self.project.assign(self.view.selected, gid)
         g = self.project.group(gid)
-        self.status.setText(f"{len(self.view.selected)} Element(e) → „{g.name}“")
+        self.status.setText(f"{len(self.view.selected)} Element(e) → Bereich „{g.name}“")
         self._groups_changed()
+        self.side.set_page(1)
+        self.calc.sec_groups.btn.setChecked(True)
 
     def _new_group(self):
         if not self.project:
             return
         n = len(self.project.groups)
-        name, ok = QInputDialog.getText(self, "Neue Schnittgruppe", "Name:", text=f"Gruppe {n - 2}")
-        if not ok or not name.strip():
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("Neuer Schnittbereich")
+        dlg.setLabelText("Name des Bereichs (z.B. „Gravur“ oder „Innen langsam“):")
+        dlg.setTextValue(f"Bereich {n - 2}")
+        dlg.setOkButtonText("Anlegen")
+        dlg.setCancelButtonText("Abbrechen")
+        if not dlg.exec() or not dlg.textValue().strip():
             return
-        g = CutGroup(uuid.uuid4().hex[:8], name.strip(), GROUP_COLORS[(n - 3) % len(GROUP_COLORS)])
+        self._push_undo()
+        g = CutGroup(uuid.uuid4().hex[:8], dlg.textValue().strip(), GROUP_COLORS[(n - 3) % len(GROUP_COLORS)])
         self.project.groups.append(g)
-        self.gpanel.rebuild()
         if self.view.selected:
             self.project.assign(self.view.selected, g.id)
+        self.calc.rebuild_groups()
         self._groups_changed()
+        self.side.set_page(1)
+        self.calc.sec_groups.btn.setChecked(True)
 
-    def _reset_groups(self):
-        if self.project:
-            self.project.reset_assignment()
-            self._groups_changed()
+    def _select_contours(self, cids):
+        p = self.project
+        if not p:
+            return
+        ids = set()
+        for ci in cids:
+            if 0 <= ci < len(p.contours):
+                ids |= set(p.contours[ci].segment_ids)
+        self.view.select_ids(ids)
 
     def _selection_changed(self):
-        p = self.project
-        ids = self.view.selected
-        self.gpanel.show_selection(p, ids, p.drawing.segments if p else [])
+        self.measure.show_selection(self.view.selected)
 
     def _hover(self, i: int):
         p = self.project
         if not p or i < 0:
-            self.status.setText("")
             return
         s = p.drawing.segments[i]
         g = p.group(p.group_of(i))
-        self.status.setText(f"{s.describe()} · Länge {fmt(s.length() * p.scale_factor, 4)} mm · "
-                            f"Layer „{s.layer}“ · Gruppe „{g.name if g else '–'}“")
+        self.status.setText(f"Layer „{s.layer}“ · Bereich „{g.name if g else '–'}“")
 
     def _calibrate(self):
         p = self.project
         if not p:
             return
-        if not self.view.selected:
-            QMessageBox.information(self, "Kalibrieren",
-                                    "Bitte zuerst ein Element mit bekanntem Maß anklicken "
-                                    "(z.B. einen Kreis oder mit Alt+Klick eine bemaßte Linie).")
+        sel = self.view.selected
+        if not sel:
+            m = QMessageBox(QMessageBox.Information, "Kalibrieren",
+                            "Bitte zuerst ein Element mit bekanntem Maß markieren – am einfachsten "
+                            "einen Kreis, oder mit Alt+Klick eine einzelne bemaßte Linie.",
+                            QMessageBox.NoButton, self)
+            m.addButton("OK", QMessageBox.AcceptRole)
+            m.exec()
             return
-        raw = sum(p.drawing.segments[i].length() for i in self.view.selected)
-        dlg = CalibrateDialog(raw, self)
+        raw = sum(p.drawing.segments[i].length() for i in sel)
+        diameter = None
+        if len(sel) == 1:
+            s = p.drawing.segments[next(iter(sel))]
+            if getattr(s, "is_circle", False):
+                diameter = 2 * s.radius
+        dlg = CalibrateDialog(raw, self, diameter)
         if dlg.exec() and dlg.factor:
-            self.dpanel.apply_calibration(dlg.factor)
+            self.measure.set_scale(dlg.factor)
             self.status.setText(f"Maßstab kalibriert: {scale_label(dlg.factor)} (Faktor {fmt(dlg.factor, 6)})")
 
     # ------------------------------------------------------------ Nesting & Kalkulation
     def _run_nest(self):
         p = self.project
+        c = self.calc
         if not p:
+            self.recalc()
             return
         outline = p.outline()
         if outline is None:
-            self.ppanel.set_nest(None)
+            c.set_nest(None)
             self.recalc()
             return
         outline = outline.simplify(0.01, preserve_topology=True)
-        w, h = self.ppanel.plate_size()
+        w, h = c.plate_size()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            res = nest(outline, w, h, self.ppanel.margin.value(), self.ppanel.gap.value(),
-                       rotations=(0.0, 90.0) if self.ppanel.rot.isChecked() else (0.0,),
-                       offsets=(0.5, 0.25, 0.333333, 0.75) if self.ppanel.stag.isChecked() else ())
+            res = nest(outline, w, h, c.margin.value(), c.gap.value(),
+                       rotations=(0.0, 90.0) if c.rot.isChecked() else (0.0,),
+                       offsets=(0.5, 0.25, 0.333333, 0.75) if c.stag.isChecked() else ())
         finally:
             QApplication.restoreOverrideCursor()
-        self.ppanel.set_nest(res)
+        c.set_nest(res)
         self.recalc()
 
     def _param(self, pid):
         return next((x for x in self.params if x.id == pid), None)
 
     def _group_inputs(self):
-        c = self.cpanel
+        c = self.calc
         p = self.project
         main_param = c.current_param()
         main = dict(speed=c.speed.value(), gas=main_param.gas if main_param else "",
@@ -321,7 +543,7 @@ class MainWindow(QMainWindow):
                                main["gas"], main["gas_rate"], main["pierce"])], [
                 dict(name="Manuell", param=main["label"], length=c.man_len.value(),
                      pierces=c.man_pierces.value())]
-        parts = max(self.ppanel.parts.value(), 1)
+        parts = max(c.parts.value(), 1)
         gins, info = [], []
         for st in p.stats():
             g = st.group
@@ -338,19 +560,19 @@ class MainWindow(QMainWindow):
                                                    main["pierce"], main["label"])
             if g.speed_override:
                 speed = g.speed_override
-                label += f" (Vorschub manuell {fmt(speed, 0)})"
+                label += f" (Vorschub von Hand {fmt(speed, 0)})"
             gins.append(GroupInput(g.name, st.length / parts, st.pierces / parts, speed, gas, rate, pierce))
             info.append(dict(name=g.name, param=label, length=st.length / parts, pierces=st.pierces / parts))
         return gins, info
 
     def _calc_input(self):
-        c = self.cpanel
+        c = self.calc
         groups, info = self._group_inputs()
         inp = CalcInput(
             ek_plate=c.ek.value(), factor=c.factor.value(),
-            pieces_per_plate=self.ppanel.pieces_per_plate(), groups=groups,
-            takt_per_piece=c.takt_piece.value(), takt_per_plate=c.takt_plate.value(),
-            post_per_piece=c.post_piece.value(), rate_cut=c.r_cut.value(),
+            pieces_per_plate=c.pieces_per_plate(), groups=groups,
+            takt_per_plate=c.takt.value(), post_per_piece=c.post_piece.value(),
+            post_parallel=c.post_par.isChecked(), rate_cut=c.r_cut.value(),
             rate_takt=c.r_takt.value(), rate_post=c.r_post.value(), quantity=c.qty.value(),
             charge_full_plates=c.full.isChecked(), fixed_costs=c.fixed.value(),
             rounding=c.rounding.currentData())
@@ -362,74 +584,67 @@ class MainWindow(QMainWindow):
         if self.project and not self.project.scale_confirmed:
             r.problems.insert(0, "Maßstab nicht bestätigt – Längen ggf. falsch!")
         self.result = r
-        self.cpanel.show_result(r, inp.pieces_per_plate)
-        warn = ""
-        if r.problems:
-            warn = f"<br><span style='color:#ff8a80'>⚠ {r.problems[0]}</span>"
-        job = ""
-        if r.plates:
-            job = (f"<br>Auftrag {inp.quantity} Stk.: <b>{fmt(r.job_total)} €</b> "
-                   f"({fmt(r.job_piece, 4)} €/Stk., {r.plates} Platten)")
-        self.summary.setText(
-            f"Pro Platte: <b>{fmt(r.total_plate)} €</b> &nbsp;·&nbsp; Pro Stück: "
-            f"<b style='font-size:14pt'>{fmt(r.price_piece, 4)} €</b>"
-            f"<br><span style='color:#b0bec5'>{inp.pieces_per_plate} Stk./Platte · "
-            f"Laserzeit {fmt(r.laser_time / 60, 1)} min/Platte</span>{job}{warn}")
+        self.calc.show_result(r, inp.pieces_per_plate)
+        self.side.result.set_result(r, inp.pieces_per_plate, inp.quantity)
 
     # ------------------------------------------------------------ Dialoge
     def edit_settings(self):
+        old = P.Settings(**{k: v for k, v in vars(self.settings).items()})
+        old.gas_rates = dict(self.settings.gas_rates)
+        old.plate_formats = list(self.settings.plate_formats)
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
-            self.ppanel.reload_plates()
-            if self.project:
+            self.calc.apply_settings(old, self.settings)
+            if self.settings.theme != old.theme:
+                theme.apply(QApplication.instance(), self.settings.theme)
+            if self.project and self.settings.snap_tol != old.snap_tol:
                 self.project.snap_tol = self.settings.snap_tol
                 self._reanalyze()
-            self.nest_timer.start()
+            self.recalc()
+            self.status.setText("Einstellungen gespeichert und in die Kalkulation übernommen.")
 
     def edit_params(self):
         dlg = ParamsDialog(self.settings, self)
         if dlg.exec():
             self.params, errs = P.load_all_params(self.settings)
-            self.cpanel.set_params(self.params)
-            self.gpanel.set_params(self.params)
+            self.calc.set_params(self.params)
             self.recalc()
 
     # ------------------------------------------------------------ Speichern / Bericht
     def _state(self) -> dict:
-        pp = self.ppanel
         return dict(
-            version=1, app=__version__,
+            version=2, app=__version__,
             drawing_path=self.project.drawing.path if self.project else None,
             project=self.project.to_dict() if self.project else None,
-            calc=self.cpanel.state(),
-            plate=dict(name=pp.plate.currentText(), margin=pp.margin.value(), gap=pp.gap.value(),
-                       rot=pp.rot.isChecked(), stag=pp.stag.isChecked(), parts=pp.parts.value(),
-                       auto=pp.auto.isChecked(), ppp=pp.ppp.value()),
+            calc=self.calc.state(),
             result=dict(total_plate=self.result.total_plate, price_piece=self.result.price_piece,
                         job_total=self.result.job_total) if self.result else None,
-            settings_snapshot=dict(rate_cut=self.settings.rate_cut, rate_takt=self.settings.rate_takt,
-                                   rate_post=self.settings.rate_post,
-                                   gas_rate_default=self.settings.gas_rate_default,
-                                   gas_rates=self.settings.gas_rates),
         )
 
     def save_project(self):
-        start = self.project_file or (os.path.splitext(self.project.drawing.path)[0] + ".skalk"
-                                      if self.project else os.path.join(self._last_dir(), "Kalkulation.skalk"))
+        start = self.project_file or (os.path.splitext(self.project.drawing.path)[0] + EXT
+                                      if self.project else os.path.join(self._last_dir(), "Kalkulation" + EXT))
         f, _ = QFileDialog.getSaveFileName(self, "Kalkulation speichern", start, PROJECT_FILTER)
         if not f:
             return
+        if not f.lower().endswith(EXT):
+            f += EXT
         with open(f, "w", encoding="utf-8") as fh:
             json.dump(self._state(), fh, ensure_ascii=False, indent=1)
         self.project_file = f
         self.status.setText(f"Gespeichert: {f}")
 
-    def load_project(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Kalkulation laden", self._last_dir(), PROJECT_FILTER)
+    def load_project(self, f: Optional[str] = None) -> bool:
         if not f:
-            return
-        with open(f, encoding="utf-8") as fh:
-            st = json.load(fh)
+            f, _ = QFileDialog.getOpenFileName(self, "Kalkulation laden", self._last_dir(), PROJECT_FILTER)
+        if not f:
+            return False
+        try:
+            with open(f, encoding="utf-8") as fh:
+                st = json.load(fh)
+        except Exception as exc:
+            QMessageBox.critical(self, "Kalkulation laden", f"Datei kann nicht gelesen werden:\n{exc}")
+            return False
         self.project_file = f
         dp = st.get("drawing_path")
         if dp and not os.path.exists(dp):
@@ -437,36 +652,28 @@ class MainWindow(QMainWindow):
             if os.path.exists(alt):
                 dp = alt
             else:
-                QMessageBox.information(self, "Zeichnung fehlt",
-                                        f"Die Zeichnung wurde nicht gefunden:\n{dp}\nBitte neu auswählen.")
+                m = QMessageBox(QMessageBox.Information, "Zeichnung fehlt",
+                                f"Die Zeichnung wurde nicht gefunden:\n{dp}\n\nBitte neu auswählen.",
+                                QMessageBox.NoButton, self)
+                m.addButton("OK", QMessageBox.AcceptRole)
+                m.exec()
                 dp, _ = QFileDialog.getOpenFileName(self, "Zeichnung suchen", os.path.dirname(f), FILE_FILTER)
-        pl = st.get("plate", {})
-        pp = self.ppanel
-        pp._busy = True
-        i = pp.plate.findText(pl.get("name", ""))
-        if i >= 0:
-            pp.plate.setCurrentIndex(i)
-        pp.margin.setValue(pl.get("margin", pp.margin.value()))
-        pp.gap.setValue(pl.get("gap", pp.gap.value()))
-        pp.rot.setChecked(pl.get("rot", True))
-        pp.stag.setChecked(pl.get("stag", True))
-        pp.parts.setValue(pl.get("parts", 1))
-        pp._busy = False
-        pp._update_size()
         if dp:
             self.open_path(dp, st.get("project") or {})
-        self.cpanel.apply_state(st.get("calc", {}))
-        pp.auto.setChecked(pl.get("auto", True))
-        if not pl.get("auto", True):
-            pp.ppp.setValue(pl.get("ppp", 1))
-        self.recalc()
+        self.calc.apply_state(st.get("calc", {}))
+        self._run_nest()
         old = (st.get("result") or {}).get("total_plate")
         if old is not None and self.result and abs(old - self.result.total_plate) > 0.005:
-            QMessageBox.information(self, "Hinweis",
-                                    f"Gespeicherter Plattenpreis: {fmt(old)} €\n"
-                                    f"Neu berechnet: {fmt(self.result.total_plate)} €\n\n"
-                                    "Abweichung durch geänderte Parameter/Preise seit dem Speichern.")
+            m = QMessageBox(QMessageBox.Information, "Hinweis",
+                            f"Gespeicherter Plattenpreis: {fmt(old)} €\n"
+                            f"Neu berechnet: {fmt(self.result.total_plate)} €\n\n"
+                            "Abweichung durch geänderte Parameter oder Preise seit dem Speichern.",
+                            QMessageBox.NoButton, self)
+            m.addButton("OK", QMessageBox.AcceptRole)
+            m.exec()
+        self.side.set_page(1)
         self.status.setText(f"Geladen: {f}")
+        return True
 
     def export_report(self):
         if not self.result:
@@ -476,18 +683,18 @@ class MainWindow(QMainWindow):
         f, _ = QFileDialog.getSaveFileName(self, "PDF speichern", base + "_Kalkulation.pdf", "PDF (*.pdf)")
         if not f:
             return
-        c = self.cpanel
+        c = self.calc
         inp, groups = self._calc_input()
         prm = c.current_param()
         ext = self.project.extents() if self.project else None
-        w, h = self.ppanel.plate_size()
+        w, h = c.plate_size()
         header = {
             "Kunde": c.h_customer.text(), "Zeichnungsnummer": c.h_drawing.text(),
             "Dateiname Kunde": c.h_custfile.text(),
             "Material": f"{prm.material} {fmt(prm.thickness, 2)} mm" if prm else "",
             "Material-Lieferant": c.h_supplier.text(),
             "Teilemaße": f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "",
-            "Plattenmaße": f"{fmt(w, 0)} × {fmt(h, 0)} mm ({self.ppanel.plate.currentText()})",
+            "Plattenmaße": f"{fmt(w, 0)} × {fmt(h, 0)} mm",
             "Maßstab": (f"{scale_label(self.project.scale_factor)}"
                         f"{'' if self.project.scale_confirmed else ' (NICHT bestätigt!)'}") if self.project else "",
             "Besonderes": c.h_notes.text(),
@@ -506,5 +713,7 @@ class MainWindow(QMainWindow):
         self.status.setText(f"PDF gespeichert: {f}")
 
     def closeEvent(self, e):
-        QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").setValue("state", self.saveState())
+        qs = QSettings(APP, APP)
+        qs.setValue("geometry", self.saveGeometry())
+        qs.setValue("split", self.split.saveState())
         super().closeEvent(e)

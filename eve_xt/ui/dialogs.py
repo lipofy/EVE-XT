@@ -6,14 +6,15 @@ from typing import List, Optional
 
 from PySide6.QtCore import QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QMessageBox, QPushButton, QTabWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import params as P
 from ..core.scale import scale_label, snap_to_standard
-from .widgets import dspin, fmt
+from .theme import theme
+from .widgets import buttons, dspin, fmt
 
 
 # =====================================================================
@@ -38,29 +39,38 @@ class SettingsDialog(QDialog):
         for g in (self.gas_n2, self.gas_o2, self.gas_air):
             g.setSpecialValueText("= Standard")
         self.pierce = dspin(settings.pierce_time, 0, 600, 2, 0.1, "s")
-        self.takt_piece = dspin(settings.takt_per_piece, 0, 1e6, 2, 1, "s")
-        self.takt_plate = dspin(settings.takt_per_plate, 0, 1e6, 2, 10, "s")
+        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 0, 10, "s")
+        self.takt.setToolTip("Rohplatte einlegen und nach dem Schneiden samt aller Teile herausnehmen")
         self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 2, 1, "s")
+        self.post_par = QCheckBox("Nachbearbeitung läuft während des Schneidens "
+                                  "(nur die Zeit darüber hinaus berechnen)")
+        self.post_par.setChecked(settings.post_parallel)
         self.factor = dspin(settings.factor, 0, 100, 2, 0.05)
         self.rounding = QComboBox()
-        self.rounding.addItem("Excel-kompatibel", "excel")
-        self.rounding.addItem("Exakt", "exakt")
+        self.rounding.addItem("wie Excel (aufrunden je Schritt)", "excel")
+        self.rounding.addItem("exakt (erst am Ende runden)", "exakt")
         self.rounding.setCurrentIndex(0 if settings.rounding == "excel" else 1)
-        f.addRow("Stundensatz Schneiden", self.rate_cut)
-        f.addRow("Stundensatz Taktzeit", self.rate_takt)
+        f.addRow("Stundensatz Laser", self.rate_cut)
+        f.addRow("Stundensatz Ein-/Auslegen", self.rate_takt)
         f.addRow("Stundensatz Nachbearbeitung", self.rate_post)
         f.addRow(QLabel("<b>Gaskosten je Stunde Laserzeit</b>"))
         f.addRow("Standard (alle Gase)", self.gas_default)
         f.addRow("Stickstoff N2", self.gas_n2)
         f.addRow("Sauerstoff O2", self.gas_o2)
         f.addRow("Druckluft", self.gas_air)
-        f.addRow(QLabel("<b>Vorgaben für neue Kalkulationen</b>"))
+        f.addRow(QLabel("<b>Vorgaben</b> (werden sofort in die offene Kalkulation übernommen, "
+                        "außer von Hand geänderte Werte)"))
         f.addRow("Einstechzeit je Einstich", self.pierce)
-        f.addRow("Taktzeit je Stück", self.takt_piece)
-        f.addRow("Taktzeit je Platte", self.takt_plate)
+        f.addRow("Ein- und Auslegen (Taktzeit) je Platte", self.takt)
         f.addRow("Nachbearbeitung je Stück", self.post_piece)
-        f.addRow("Faktor / Marge Material", self.factor)
+        f.addRow("", self.post_par)
+        f.addRow("Faktor Material", self.factor)
         f.addRow("Rundung", self.rounding)
+        self.theme_box = QComboBox()
+        for label, key in (("wie Windows", "system"), ("Hell", "light"), ("Dunkel", "dark")):
+            self.theme_box.addItem(label, key)
+        self.theme_box.setCurrentIndex(max(self.theme_box.findData(settings.theme), 0))
+        f.addRow("Darstellung", self.theme_box)
         tabs.addTab(w, "Preise && Zeiten")
 
         # Platten
@@ -121,7 +131,7 @@ class SettingsDialog(QDialog):
         v.addStretch(1)
         tabs.addTab(w, "Dateien && Genauigkeit")
 
-        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb = buttons(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
@@ -166,8 +176,10 @@ class SettingsDialog(QDialog):
         s.gas_rates = {k: w.value() for k, w in (("N2", self.gas_n2), ("O2", self.gas_o2),
                                                   ("Luft", self.gas_air)) if w.value() > 0}
         s.pierce_time = self.pierce.value()
-        s.takt_per_piece, s.takt_per_plate = self.takt_piece.value(), self.takt_plate.value()
+        s.takt_per_plate = self.takt.value()
         s.post_per_piece = self.post_piece.value()
+        s.post_parallel = self.post_par.isChecked()
+        s.theme = self.theme_box.currentData()
         s.factor = self.factor.value()
         s.rounding = self.rounding.currentData()
         s.snap_tol = self.snap.value()
@@ -189,8 +201,8 @@ class ParamsDialog(QDialog):
         self.settings = settings
         self.params: List[P.CutParam] = []
         lay = QVBoxLayout(self)
-        info = QLabel("Programm-Parameter (weiß) sind hier bearbeitbar. Parameter aus Excel-Listen "
-                      "(grau) werden in der Excel gepflegt. Je Material + Stärke sind mehrere Einträge "
+        info = QLabel("Programm-Parameter sind hier bearbeitbar. Parameter aus Excel-Listen "
+                      "(ausgegraut) werden in der Excel gepflegt. Je Material + Stärke sind mehrere Einträge "
                       "möglich (z.B. anderes Gas) – sie erscheinen in der Kalkulation zur Auswahl.")
         info.setWordWrap(True)
         lay.addWidget(info)
@@ -207,7 +219,7 @@ class ParamsDialog(QDialog):
         self.table.setSortingEnabled(False)
         lay.addWidget(self.table, 1)
         self.err = QLabel("")
-        self.err.setStyleSheet("color:#b71c1c")
+        self.err.setStyleSheet(f"color:{theme.c['err']}")
         self.err.setWordWrap(True)
         lay.addWidget(self.err)
         row = QHBoxLayout()
@@ -220,7 +232,7 @@ class ParamsDialog(QDialog):
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
-        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb = buttons(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -251,9 +263,10 @@ class ParamsDialog(QDialog):
                 it.setData(Qt.UserRole, p.id)
             if not editable or c == 7:
                 it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                it.setBackground(QColor("#eeeeee"))
+                it.setBackground(QColor(theme.c["alt"]))
+                it.setForeground(QColor(theme.c["muted"]))
             if c == 2 and not p.speed:
-                it.setBackground(QColor("#ffcdd2"))
+                it.setBackground(QColor(theme.c["err_bg"]))
             self.table.setItem(r, c, it)
 
     def _apply_filter(self):
@@ -344,33 +357,34 @@ class ParamsDialog(QDialog):
 
 # =====================================================================
 class CalibrateDialog(QDialog):
-    """Bekannte Länge eingeben -> Maßstabsfaktor."""
+    """Bekanntes Maß eingeben -> Maßstabsfaktor. Bei einem Kreis direkt den Durchmesser."""
 
-    def __init__(self, raw_length: float, parent=None):
+    def __init__(self, raw_length: float, parent=None, diameter: Optional[float] = None):
         super().__init__(parent)
         self.setWindowTitle("Maßstab kalibrieren")
-        self.raw = raw_length
+        self.raw = diameter if diameter else raw_length
         self.factor: Optional[float] = None
+        what = "Durchmesser" if diameter else "Länge"
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(f"Ausgewählte Länge in der Zeichnung (ohne Maßstab): "
-                             f"<b>{fmt(raw_length, 4)} mm</b>"))
+        lay.addWidget(QLabel(f"Markierter {what} in der Datei: <b>{fmt(self.raw, 4)} mm</b>"))
         f = QFormLayout()
-        self.real = dspin(raw_length, 1e-6, 1e9, 4, 1, "mm")
-        f.addRow("Tatsächliche Länge (Sollmaß)", self.real)
+        self.real = dspin(self.raw, 1e-6, 1e9, 4, 1, "mm")
+        f.addRow(f"Richtiger {what} laut Zeichnung", self.real)
         lay.addLayout(f)
         self.info = QLabel()
         lay.addWidget(self.info)
-        tip = QLabel("Tipp: Einen Kreis mit bekanntem Durchmesser anklicken (Länge = π × Ø) "
-                     "oder eine bemaßte Gerade (Alt+Klick für Einzelelement).")
+        tip = QLabel("Tipp: Am einfachsten einen Kreis mit bekanntem Durchmesser markieren "
+                     "oder mit Alt+Klick eine einzelne bemaßte Linie.")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#616161")
+        tip.setObjectName("muted")
         lay.addWidget(tip)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb = buttons(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._ok)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.real.valueChanged.connect(self._upd)
         self._upd()
+        self.real.selectAll()
 
     def _f(self) -> float:
         return self.real.value() / self.raw
@@ -378,7 +392,7 @@ class CalibrateDialog(QDialog):
     def _upd(self, *_):
         f = self._f()
         snap = snap_to_standard(f)
-        t = f"Faktor {fmt(f, 6)} → Maßstab {scale_label(f)}"
+        t = f"Maßstab {scale_label(f)} (Faktor {fmt(f, 6)})"
         if snap and abs(snap[1] - f) > 1e-12:
             t += f"<br>Nahe am Normmaßstab <b>{snap[0]}</b> – wird darauf gerundet."
         self.info.setText(t)

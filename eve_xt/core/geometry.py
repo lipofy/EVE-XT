@@ -317,3 +317,21 @@ def bbox(points: Sequence[Point]) -> Optional[Tuple[float, float, float, float]]
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def circle_from_ellipse(e: "Ellipse") -> Optional["Arc"]:
+    """Kreisförmige Ellipse (gleiche Halbachsen, rechtwinklig) als exakten Kreisbogen zurückgeben."""
+    a = math.hypot(*e.major)
+    b = math.hypot(*e.minor)
+    if a <= 0 or abs(a - b) > 1e-6 * a:
+        return None
+    if abs(e.major[0] * e.minor[0] + e.major[1] * e.minor[1]) > 1e-6 * a * b:
+        return None
+    orient = 1.0 if (e.major[0] * e.minor[1] - e.major[1] * e.minor[0]) > 0 else -1.0
+    p0 = e.point(0.0)
+    start = math.atan2(p0[1] - e.center[1], p0[0] - e.center[0])
+    sweep = (e.u1 - e.u0) * orient
+    if abs(abs(sweep) - 2 * math.pi) < 1e-9:
+        sweep = math.copysign(2 * math.pi, sweep)
+    return Arc(e.center, (a + b) / 2, start, sweep, layer=e.layer, color=e.color,
+               linetype=e.linetype, source=e.source, construction=e.construction)

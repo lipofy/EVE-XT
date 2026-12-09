@@ -1,7 +1,7 @@
 # Schneiden-Kalkulation – Laserschneiden
 
 Desktop-Programm für Windows. Es berechnet Kosten und Zeiten fürs Laserschneiden wie die bisherige
-Excel-Kalkulation und misst Schnittlängen direkt aus Vektordateien (DXF, PDF, AI, EPS).
+Excel-Kalkulation und misst Schnittlängen direkt aus Vektordateien (DXF, CAD, PDF, AI, SVG, EPS, PS).
 
 ## Installation (Windows)
 
@@ -19,26 +19,44 @@ kopieren; Einstellungen und Schneidparameter liegen im Unterordner `Schneiden-Ka
 
 Eine eigene EXE baut `build_windows.bat` (Ergebnis in `dist\Schneiden-Kalkulation`).
 
-**EPS-Dateien** brauchen zusätzlich das kostenlose [Ghostscript](https://ghostscript.com/releases/gsdnld.html);
-es wird nach der Installation automatisch gefunden.
+**EPS/PS-Dateien:** EPS aus CorelDRAW und Illustrator liest das Programm selbst. Für EPS/PS aus
+anderen Programmen liegt Ghostscript im Unterordner `ghostscript` bei (Lizenz: AGPL, siehe dort).
 
-## Bedienung in 3 Schritten
+**„.cad“** ist kein einheitliches Format. Solche Dateien öffnen nur, wenn sie innen DXF, PDF oder SVG
+sind. DWG geht nicht – bitte im CAD als DXF exportieren.
 
-1. **Datei laden:** Vektordatei ins Fenster ziehen oder *Datei öffnen* (Strg+O).
-2. **Prüfen & Gruppieren** (Reiter 1):
-   - Links Maßstab und Außenmaß kontrollieren. PDF/AI/EPS enthalten keinen Maßstab: bestätigen oder
-     *Kalibrieren* (Element mit bekanntem Maß anklicken → Sollmaß eingeben).
-   - Klick = ganze Kontur, Alt+Klick = Einzelelement, Shift = hinzufügen, Rahmen ziehen, Strg+A = alles.
-   - Die Länge der Auswahl wird sofort angezeigt.
-   - Außen- und Innenkonturen werden automatisch getrennt; Rechtsklick weist die Auswahl einer
-     Schnittgruppe zu. Jede Gruppe kann eigene Schneidparameter haben.
-3. **Platte & Kalkulation** (Reiter 2 und 3):
-   - Plattenformat wählen → *Stück pro Platte* wird berechnet (Raster oder versetzte Reihen).
-   - Material und Stärke wählen → Vorschub, Gas und Druck kommen aus der Parameterliste.
-   - EK, Faktor und Zeiten eintragen → Preis pro Platte und pro Stück.
-   - Strg+P erzeugt das PDF-Kalkulationsblatt, Strg+S speichert die Kalkulation (`.skalk`).
+## Schnell die Schnittlänge messen
 
-Ansicht: Mausrad = Zoom, mittlere Maustaste ziehen = verschieben, Taste F = alles zeigen.
+1. **Datei ins Fenster ziehen** (oder Strg+O).
+2. Rechts unter **Messen** steht sofort die **Schnittlänge gesamt** und die Liste **gleicher Elemente**
+   (z.B. „4× Kreis Ø 6,14“). Zeile anklicken = diese Elemente werden in der Zeichnung markiert.
+3. **Werkzeugpalette** links:
+   - **Markieren** (V): Element anklicken, mit **Shift** weitere dazu – die Längen werden addiert.
+     Beim Überfahren stehen Länge, Ø und Radius direkt am Mauszeiger. **Entf** löscht die Markierten.
+     Alt+Klick = nur ein Einzelelement statt der ganzen Kontur. Rahmen ziehen = alles darin.
+   - **Löschen** (E): Was man anklickt, ist weg. Rahmen ziehen = alles darin weg.
+   - **Verschieben** (H) · **Rückgängig** (Strg+Z) · **Wiederholen** (Strg+Y) · **Alles zeigen** (F) ·
+     **Kalibrieren** (Maßstab über ein bekanntes Maß, bei Kreisen direkt per Durchmesser).
+4. Ansicht: **Mausrad = Zoom**, **Mausrad gedrückt halten und ziehen = verschieben**.
+
+PDF, AI und EPS enthalten keinen sicheren Maßstab: oben erscheint dann ein gelber Hinweis mit dem
+Außenmaß – mit *Maßstab stimmt* bestätigen oder *Kalibrieren*.
+
+## Kalkulation
+
+Rechts oben auf **Kalkulation** umschalten:
+- Material und Stärke wählen → Vorschub, Gas und Druck kommen aus der Parameterliste.
+- Platte wählen → *Stück pro Platte* wird automatisch berechnet (Raster oder versetzte Reihen).
+- Einkauf je Platte und Faktor eintragen → unten steht der **Preis pro Stück**.
+- **Ein- und Auslegen (Taktzeit)**: Zeit je Platte, um die Rohplatte einzulegen und nach dem Schneiden
+  samt aller Teile herauszunehmen.
+- **Nachbearbeitung** läuft während des Schneidens der nächsten Platte: berechnet wird nur die Zeit,
+  die länger dauert als das Lasern (abschaltbar).
+- Strg+P = PDF-Kalkulationsblatt, Strg+S = Kalkulation speichern (`.grue`).
+- Seltene Einstellungen (Stundensätze, Schnittbereiche, Rand & Abstände, Kopfdaten, Rechenweg) sind
+  aufklappbar darunter.
+
+**Darstellung:** Hell, Dunkel oder wie Windows – oben rechts unter *Darstellung*.
 
 ## Schneidparameter
 
@@ -53,7 +71,8 @@ Ansicht: Mausrad = Zoom, mittlere Maustaste ziehen = verschieben, Taste F = alle
 - Linien, Kreise, Bögen und Polylinien-Bögen werden analytisch exakt berechnet.
 - Ellipsen, Splines und Bézierkurven werden numerisch integriert (Fehler < 0,0000001 mm).
 - Doppelte Linien werden entfernt, Strich- und Mittellinien ignoriert, offene Konturen gemeldet.
-- Die Rechnung ist auf den Cent gegen die Excel getestet (`tests/test_calc.py`).
+- Die Rechnung ist auf den Cent gegen die Excel getestet (`tests/test_calc.py`, mit ausgeschalteter
+  paralleler Nachbearbeitung – die Excel kennt diese nicht).
 
 ## Entwicklung
 

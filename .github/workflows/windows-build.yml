@@ -25,6 +25,16 @@ jobs:
           xcopy /E /I /Y beispiele dist\Schneiden-Kalkulation\beispiele
           copy /Y README.md dist\Schneiden-Kalkulation\LIESMICH.md
         shell: cmd
+      - name: Ghostscript beilegen (für EPS/PS aus anderen Programmen)
+        run: |
+          choco install ghostscript -y --no-progress
+          for /d %%G in ("C:\Program Files\gs\gs*") do set GSDIR=%%G
+          echo Ghostscript: %GSDIR%
+          xcopy /E /I /Y "%GSDIR%\bin" dist\Schneiden-Kalkulation\ghostscript\bin
+          xcopy /E /I /Y "%GSDIR%\lib" dist\Schneiden-Kalkulation\ghostscript\lib
+          if exist "%GSDIR%\doc\COPYING" copy /Y "%GSDIR%\doc\COPYING" dist\Schneiden-Kalkulation\ghostscript\LIZENZ-AGPL.txt
+          if exist "%GSDIR%\LICENSE" copy /Y "%GSDIR%\LICENSE" dist\Schneiden-Kalkulation\ghostscript\LIZENZ.txt
+        shell: cmd
       - name: Selbsttest der EXE
         run: |
           start /wait "" dist\Schneiden-Kalkulation\Schneiden-Kalkulation.exe --selftest

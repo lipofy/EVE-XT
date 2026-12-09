@@ -55,6 +55,7 @@ class Project:
         self.groups: List[CutGroup] = default_groups()
         self.assignment: Dict[int, str] = {}     # manuelle Zuweisung Segment -> Gruppe
         self.parts_in_drawing = 1
+        self.deleted: Set[int] = set()           # mit dem Werkzeug „Löschen“ entfernt
         self.contours: List[Contour] = []
         self.dups = DuplicateReport()
         self.active: List[int] = []
@@ -63,6 +64,8 @@ class Project:
 
     # ------------------------------------------------------------ Analyse
     def is_enabled(self, i: int) -> bool:
+        if i in self.deleted:
+            return False
         s = self.drawing.segments[i]
         if not self.layer_enabled.get(s.layer, True):
             return False
@@ -141,6 +144,12 @@ class Project:
             gaps = max(c.gap for c in open_c) * self.scale_factor
             w.append(f"{len(open_c)} offene Kontur(en) (größter Spalt {gaps:.3f} mm). "
                      "Offene Linien werden mitgezählt, aber nicht fürs Nesting genutzt.")
+        small = [c for c in self.contours if c.closed and c.polygon is not None
+                 and max(c.polygon.bounds[2] - c.polygon.bounds[0],
+                         c.polygon.bounds[3] - c.polygon.bounds[1]) * self.scale_factor < 3.0]
+        if len(small) >= 4:
+            w.append(f"{len(small)} sehr kleine Konturen (unter 3 mm) – evtl. Beschriftung oder Text. "
+                     "Falls nicht zu schneiden: mit dem Löschen-Werkzeug anklicken.")
         if not self.scale_confirmed:
             w.insert(0, "MASSSTAB NICHT BESTÄTIGT – bitte prüfen (Außenmaß!) und bestätigen.")
         return w
@@ -172,7 +181,8 @@ class Project:
             remove_duplicates=self.remove_duplicates,
             groups=[asdict(g) for g in self.groups],
             assignment={str(k): v for k, v in self.assignment.items()},
-            parts_in_drawing=self.parts_in_drawing, segment_count=len(self.drawing.segments),
+            parts_in_drawing=self.parts_in_drawing, deleted=sorted(self.deleted),
+            segment_count=len(self.drawing.segments),
         )
 
     def apply_dict(self, d: dict) -> None:
@@ -185,5 +195,6 @@ class Project:
             self.groups = [CutGroup(**g) for g in d["groups"]]
         if d.get("segment_count") == len(self.drawing.segments):
             self.assignment = {int(k): v for k, v in d.get("assignment", {}).items()}
+            self.deleted = set(d.get("deleted", []))
         self.parts_in_drawing = d.get("parts_in_drawing", 1)
         self.analyze()

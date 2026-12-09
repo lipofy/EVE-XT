@@ -89,14 +89,15 @@ class Settings:
     allow_rotation: bool = True
     allow_stagger: bool = True
     rate_cut: float = 130.0       # €/h Schneiden
-    rate_takt: float = 60.0       # €/h Taktzeit
+    rate_takt: float = 60.0       # €/h Ein- und Auslegen
     rate_post: float = 60.0       # €/h Nachbearbeitung
     gas_rate_default: float = 40.0   # €/h
     gas_rates: Dict[str, float] = field(default_factory=dict)  # z.B. {"N2": 55}
     pierce_time: float = 1.0      # s je Einstich
-    takt_per_piece: float = 10.0  # s
-    takt_per_plate: float = 0.0   # s
+    takt_per_plate: float = 540.0  # s Ein- und Auslegen je Platte
     post_per_piece: float = 10.0  # s
+    post_parallel: bool = True    # Nachbearbeitung während des Schneidens
+    theme: str = "system"         # "system" | "light" | "dark"
     factor: float = 1.3
     rounding: str = "excel"
     snap_tol: float = 0.01        # Fangtoleranz Konturen [mm]
@@ -134,6 +135,11 @@ def load_settings() -> Settings:
             with open(p, encoding="utf-8") as fh:
                 raw = json.load(fh)
             plates = raw.pop("plate_formats", None)
+            # alte Versionen: Taktzeit je Stück + je Platte -> nur noch je Platte
+            if "takt_per_piece" in raw:
+                raw.pop("takt_per_piece")
+                if not raw.get("takt_per_plate"):
+                    raw.pop("takt_per_plate", None)
             for k, v in raw.items():
                 if hasattr(s, k):
                     setattr(s, k, v)

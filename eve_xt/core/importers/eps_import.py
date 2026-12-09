@@ -20,6 +20,12 @@ class GhostscriptMissing(RuntimeError):
 
 
 def find_ghostscript() -> str | None:
+    # 1. mitgeliefert im Programmordner (ghostscript\bin\gswin64c.exe)
+    from ..params import program_dir
+    for exe in ("gswin64c.exe", "gswin32c.exe"):
+        p = os.path.join(program_dir(), "ghostscript", "bin", exe)
+        if os.path.exists(p):
+            return p
     for name in ("gswin64c", "gswin32c", "gs"):
         p = shutil.which(name)
         if p:
@@ -36,7 +42,8 @@ def load_eps(path: str, fmt: str = "EPS") -> Drawing:
     gs = find_ghostscript()
     if not gs:
         raise GhostscriptMissing(
-            "Für EPS-Dateien wird Ghostscript benötigt (kostenlos, ghostscript.com). "
+            "Diese EPS/PS-Datei braucht Ghostscript (kostenlos, ghostscript.com) – EPS aus "
+            "CorelDRAW und Illustrator gehen auch ohne. "
             "Nach der Installation die Datei erneut öffnen – oder die Datei als PDF/DXF exportieren.")
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "konvertiert.pdf")

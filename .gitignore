@@ -6,5 +6,7 @@ dist/
 *.spec.bak
 daten/
 EVE-XT-Daten/
-*.evx
+*.grue
+Schneiden-Kalkulation-Daten/
 .venv/
+selbsttest.log

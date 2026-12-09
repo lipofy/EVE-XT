@@ -7,10 +7,12 @@ def excel_reference(rounding="excel", **kw):
     """Referenzfall aus der Excel (Ronde D25, VA 1.4301, Platte 300x200x1)."""
     # Umfang pro Platte 4644 mm bei 54 Stück -> 86 mm je Stück,
     # 2 Einstiche je Stück à 1 s -> 108 s; Takt/Nacharbeit 10 s je Stück -> 540 s
+    kw.setdefault("post_parallel", False)       # Excel kennt keine Parallelität
+    kw.setdefault("post_per_piece", 10)
     inp = CalcInput(
         ek_plate=10, factor=1.3, pieces_per_plate=54,
         groups=[GroupInput("Alle", 86.0, 2, 500, "N2", 40.0, 1.0)],
-        takt_per_piece=10, post_per_piece=10,
+        takt_per_plate=540,
         rate_cut=130, rate_takt=60, rate_post=60, rounding=rounding, **kw)
     return calculate(inp)
 
@@ -64,3 +66,20 @@ def test_roundup():
     assert roundup(9.000000000001) == 9.0
     assert roundup(24.024) == 24.03
     assert roundup(557.28) == 557.28
+
+
+def test_post_processing_parallel_to_cutting():
+    # Laserzeit 557,28 + 108 s > 540 s Nachbearbeitung -> komplett parallel, kostet nichts extra
+    r = excel_reference(post_parallel=True)
+    assert r.post_total == 540
+    assert r.post_parallel == 540
+    assert r.post_time == 0
+    assert r.price_post == 0
+    assert r.total_plate == 53.43
+
+
+def test_post_processing_partly_parallel():
+    # 60 s Nachbearbeitung je Stück -> 3240 s, davon 665,28 s während des Laserns
+    r = excel_reference(post_parallel=True, post_per_piece=60)
+    assert r.post_parallel == pytest.approx(665.28)
+    assert r.post_time == pytest.approx(3240 - 665.28)

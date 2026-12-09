@@ -7,8 +7,11 @@ Begriffe (wie in der Excel):
 - Umfang pro Platte: Gesamtlänge aller Schneidlinien aller Teile auf einer Platte.
 - Schneidzeit: Umfang / Vorschub.
 - Einstechzeit: Anzahl Einstiche × Zeit je Einstich.
-- Taktzeit: Handhabungszeit (Einlegen, Teile entnehmen …), mit eigenem Stundensatz.
-- Nachbearbeitung: z.B. Entgraten, mit eigenem Stundensatz.
+- Ein- und Auslegen (Taktzeit): Zeit je Platte, um die Rohplatte einzulegen und nach dem
+  Schneiden samt aller geschnittenen Teile wieder herauszunehmen. Eigener Stundensatz.
+- Nachbearbeitung: z.B. Entgraten, mit eigenem Stundensatz. Weil die Teile einer Platte
+  nachbearbeitet werden können, während die nächste Platte geschnitten wird, wird (wenn
+  eingeschaltet) nur der Teil berechnet, der länger dauert als die Laserzeit.
 - Gas: Gaskosten je Stunde Laserzeit (Schneiden + Einstechen).
 
 Rundung „excel“: ROUNDUP auf 2 Nachkommastellen nach jedem Schritt (wie Excel).
@@ -52,9 +55,9 @@ class CalcInput:
     factor: float = 1.3
     pieces_per_plate: int = 1
     groups: List[GroupInput] = field(default_factory=list)
-    takt_per_piece: float = 10.0     # s
-    takt_per_plate: float = 0.0      # s
+    takt_per_plate: float = 540.0    # s Ein- und Auslegen je Platte
     post_per_piece: float = 10.0     # s
+    post_parallel: bool = True       # Nachbearbeitung läuft während des Schneidens
     rate_cut: float = 130.0          # €/h
     rate_takt: float = 60.0
     rate_post: float = 60.0
@@ -80,7 +83,9 @@ class CalcResult:
     cut_time: float = 0.0
     pierce_time: float = 0.0
     takt_time: float = 0.0
-    post_time: float = 0.0
+    post_time: float = 0.0           # berechnete Nachbearbeitungszeit
+    post_total: float = 0.0          # Nachbearbeitung gesamt (vor Abzug)
+    post_parallel: float = 0.0       # davon während des Schneidens erledigt
     price_cut: float = 0.0
     price_takt: float = 0.0
     price_post: float = 0.0
@@ -130,10 +135,12 @@ def calculate(inp: CalcInput) -> CalcResult:
 
     r.cut_time = R(cut_raw, 2)                   # Excel C18
     r.pierce_time = pierce_total                 # Excel C19 (Eingabe, ungerundet)
-    r.takt_time = inp.takt_per_piece * n + inp.takt_per_plate   # Excel C20
-    r.post_time = inp.post_per_piece * n         # Excel C21
-
+    r.takt_time = inp.takt_per_plate             # Excel C20 (Ein- und Auslegen)
     laser = r.cut_time + r.pierce_time
+    r.post_total = inp.post_per_piece * n        # Excel C21
+    r.post_parallel = min(r.post_total, laser) if inp.post_parallel else 0.0
+    r.post_time = r.post_total - r.post_parallel
+
     r.price_cut = R(inp.rate_cut / 3600.0 * laser, 2)           # C27
     r.price_takt = R(inp.rate_takt / 3600.0 * r.takt_time, 2)   # C28
     r.price_post = R(inp.rate_post / 3600.0 * r.post_time, 2)   # C29

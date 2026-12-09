@@ -4,3 +4,4 @@ pdfminer.six>=20231228
 shapely>=2.0
 openpyxl>=3.1
 xlrd>=2.0
+svgelements>=1.9

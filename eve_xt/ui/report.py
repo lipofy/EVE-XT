@@ -9,6 +9,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRectF, QS
 from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument
 
 from ..core.calc import CalcResult
+from .theme import LIGHT, theme
 from .widgets import fmt, fmt_time
 
 
@@ -17,7 +18,9 @@ def _img_data_uri(view) -> str:
         return ""
     sel, hov = set(view.selected), view.hover
     view.selected, view.hover = set(), -1      # Auswahl nicht mitdrucken
-    view.refresh_styles()
+    saved = (theme.c, theme.dark)
+    theme.c, theme.dark = dict(LIGHT), False   # im PDF immer hell drucken
+    view.apply_theme()
     img = QImage(900, 600, QImage.Format_ARGB32)
     img.fill(Qt.white)
     p = QPainter(img)
@@ -25,7 +28,8 @@ def _img_data_uri(view) -> str:
     view.render(p, QRectF(0, 0, 900, 600), view.viewport().rect())
     p.end()
     view.selected, view.hover = sel, hov
-    view.refresh_styles()
+    theme.c, theme.dark = saved
+    view.apply_theme()
     ba = QByteArray()
     buf = QBuffer(ba)
     buf.open(QIODevice.WriteOnly)
@@ -38,18 +42,20 @@ def export_pdf(path: str, *, header: dict, info: dict, result: CalcResult, ppp: 
     e = html.escape
     rows = [
         ("EK Material (Platte)", f"{fmt(info['ek'])} €"),
-        ("Faktor / Marge", fmt(info["factor"], 2)),
+        ("Faktor Material", fmt(info["factor"], 2)),
         ("Stück pro Platte", f"{ppp}"),
         ("Umfang pro Platte (Schnittlänge)", f"{fmt(result.perimeter_plate, 2)} mm"),
         ("Schneidgeschwindigkeit", info["speed_text"]),
         ("Schneidzeit", fmt_time(result.cut_time)),
         ("Einstechzeit", fmt_time(result.pierce_time)),
-        ("Taktzeit", fmt_time(result.takt_time)),
-        ("Nachbearbeitung", fmt_time(result.post_time)),
-        ("Stundensatz Schneiden / Takt / Nachbearbeitung",
+        ("Ein- und Auslegen (Taktzeit)", fmt_time(result.takt_time)),
+        ("Nachbearbeitung" + (f" (gesamt {fmt(result.post_total, 0)} s, davon "
+                              f"{fmt(result.post_parallel, 0)} s während des Schneidens)"
+                              if result.post_parallel > 0 else ""), fmt_time(result.post_time)),
+        ("Stundensatz Laser / Ein-/Auslegen / Nachbearbeitung",
          f"{fmt(info['r_cut'])} / {fmt(info['r_takt'])} / {fmt(info['r_post'])} €/h"),
-        ("Preis Schneiden", f"{fmt(result.price_cut)} €"),
-        ("Preis Taktzeit", f"{fmt(result.price_takt)} €"),
+        ("Preis Laser", f"{fmt(result.price_cut)} €"),
+        ("Preis Ein- und Auslegen", f"{fmt(result.price_takt)} €"),
         ("Preis Nachbearbeitung", f"{fmt(result.price_post)} €"),
         ("VK Material", f"{fmt(result.vk_material)} €"),
         (f"Gas ({fmt(info['gas_rate'])} €/h)", f"{fmt(result.gas)} €"),
@@ -75,9 +81,9 @@ def export_pdf(path: str, *, header: dict, info: dict, result: CalcResult, ppp: 
     <p style='color:#666'>Erstellt {datetime.datetime.now():%d.%m.%Y %H:%M} · Rundung: {e(info['rounding'])}</p>
     <table width='100%' cellspacing='0' cellpadding='3' border='0'>{head}</table>
     {f"<p><img src='{img}' width='420'></p>" if img else ""}
-    <h3>Schnittgruppen (je Teil)</h3>
+    <h3>Schnittbereiche (je Teil)</h3>
     <table width='100%' cellspacing='0' cellpadding='3' border='1' style='border-collapse:collapse'>
-    <tr style='background:#eee'><th align='left'>Gruppe</th><th align='left'>Parameter</th>
+    <tr style='background:#eee'><th align='left'>Bereich</th><th align='left'>Parameter</th>
     <th align='right'>Länge [mm]</th><th align='right'>Einstiche</th></tr>{grs}</table>
     <h3>Berechnung je Platte</h3>
     <table width='100%' cellspacing='0' cellpadding='3' border='1' style='border-collapse:collapse'>{trs}</table>

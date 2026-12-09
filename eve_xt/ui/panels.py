@@ -1,139 +1,257 @@
-"""Seitenpanels: Zeichnung, Gruppen, Platte/Nesting, Kalkulation."""
+"""Seitenleiste: zwei Bereiche – „Messen“ und „Kalkulation“."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import os
+from typing import List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QFormLayout, QGridLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-                               QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton,
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QColorDialog, QComboBox, QFormLayout,
+                               QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSizePolicy,
+                               QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton,
                                QVBoxLayout, QWidget)
 
 from ..core.calc import CalcResult
-from ..core.geometry import Segment
 from ..core.nesting import NestResult
 from ..core.params import CutParam, Settings
-from ..core.project import GROUP_COLORS, CutGroup, Project
+from ..core.project import G_INNER, G_OUTER, G_SKIP, CutGroup, Project
 from ..core.scale import STANDARD_SCALES, scale_label
-from .widgets import Title, badge, dspin, fmt, fmt_time, hline, ispin
+from ..core.shapes import contour_label, identical_groups, segment_info
+from .theme import theme
+from .widgets import dspin, fmt, fmt_time, ispin
 
 
-def _scroll(inner: QWidget) -> QScrollArea:
+# =====================================================================  Bausteine
+def scroll(inner: QWidget) -> QScrollArea:
     sa = QScrollArea()
     sa.setWidgetResizable(True)
     sa.setFrameShape(QScrollArea.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     sa.setWidget(inner)
     return sa
 
 
-# =====================================================================
-class DrawingPanel(QWidget):
-    optionsChanged = Signal()
+class Card(QFrame):
+    def __init__(self, title: str = ""):
+        super().__init__()
+        self.setObjectName("card")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(14, 10, 14, 12)
+        self.lay.setSpacing(6)
+        if title:
+            t = QLabel(title)
+            t.setObjectName("cardTitle")
+            self.lay.addWidget(t)
+
+    def add(self, w):
+        if isinstance(w, QWidget):
+            self.lay.addWidget(w)
+        else:
+            self.lay.addLayout(w)
+        return w
+
+
+class Section(QWidget):
+    """Aufklappbarer Bereich für selten benötigte Einstellungen."""
+
+    def __init__(self, title: str, expanded: bool = False):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.btn = QToolButton()
+        self.btn.setObjectName("section")
+        self.btn.setText(title.replace("&", "&&"))
+        self.btn.setCheckable(True)
+        self.btn.setChecked(expanded)
+        self.btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(4, 0, 4, 8)
+        self.body.setVisible(expanded)
+        lay.addWidget(self.btn)
+        lay.addWidget(self.body)
+        self.btn.toggled.connect(self._toggle)
+
+    def _toggle(self, on):
+        self.body.setVisible(on)
+        self.btn.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+
+    def add(self, w):
+        if isinstance(w, QWidget):
+            self.body_lay.addWidget(w)
+        else:
+            self.body_lay.addLayout(w)
+        return w
+
+
+def muted(text: str = "") -> QLabel:
+    l = QLabel(text)
+    l.setObjectName("muted")
+    l.setWordWrap(True)
+    return l
+
+
+def big(text: str = "") -> QLabel:
+    l = QLabel(text)
+    l.setObjectName("big")
+    l.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    return l
+
+
+def ro_item(text: str, right: bool = False) -> QTableWidgetItem:
+    it = QTableWidgetItem(text)
+    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+    if right:
+        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    return it
+
+
+def compact_table(cols: List[str]) -> QTableWidget:
+    t = QTableWidget(0, len(cols))
+    t.setHorizontalHeaderLabels(cols)
+    t.verticalHeader().setVisible(False)
+    t.setSelectionBehavior(QTableWidget.SelectRows)
+    t.setEditTriggers(QTableWidget.NoEditTriggers)
+    t.setShowGrid(False)
+    t.setAlternatingRowColors(True)
+    t.setWordWrap(False)
+    return t
+
+
+# =====================================================================  Messen
+class MeasurePanel(QWidget):
+    selectContours = Signal(object)    # Liste Konturindizes
+    deleteSelection = Signal()
+    selectAll = Signal()
     scaleChanged = Signal()
     calibrateRequested = Signal()
+    optionsChanged = Signal()
+
+    HINT = "Elemente anklicken – mit Shift mehrere. Die Längen werden addiert."
 
     def __init__(self):
         super().__init__()
         self.project: Optional[Project] = None
         self._busy = False
+        self._groups = []
         lay = QVBoxLayout(self)
-        self.file_lbl = QLabel("Keine Datei geladen")
-        self.file_lbl.setWordWrap(True)
-        lay.addWidget(self.file_lbl)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(10)
 
-        lay.addWidget(Title("Maßstab"))
+        c = Card("Schnittlänge gesamt")
+        self.total = c.add(big("–"))
+        self.total_sub = c.add(muted("Zeichnung laden, um zu messen."))
+        lay.addWidget(c)
+
+        c = Card("Markiert")
+        self.sel = c.add(big("–"))
+        self.sel_sub = c.add(muted(self.HINT))
+        self.sel_sub.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        row = QHBoxLayout()
+        self.all_btn = QPushButton("Alles markieren")
+        self.all_btn.clicked.connect(self.selectAll)
+        self.del_btn = QPushButton("Markierte löschen")
+        self.del_btn.clicked.connect(self.deleteSelection)
+        row.addWidget(self.all_btn)
+        row.addWidget(self.del_btn)
+        c.add(row)
+        lay.addWidget(c)
+
+        c = Card("Gleiche Elemente")
+        self.same = compact_table(["Anz.", "Element", "je mm", "gesamt mm"])
+        hh = self.same.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.same.setMinimumHeight(170)
+        self.same.itemSelectionChanged.connect(self._same_clicked)
+        c.add(self.same)
+        c.add(muted("Zeile anklicken = diese Elemente in der Zeichnung markieren."))
+        lay.addWidget(c, 1)
+
+        c = Card("Maßstab")
         row = QHBoxLayout()
         self.scale_combo = QComboBox()
         for label, f in STANDARD_SCALES:
             self.scale_combo.addItem(label, f)
-        self.scale_combo.addItem("Benutzerdefiniert", None)
-        row.addWidget(self.scale_combo)
+        self.scale_combo.addItem("anderer …", None)
         self.factor = dspin(1.0, 1e-6, 1e6, 6, 0.1)
-        self.factor.setToolTip("Faktor = reale Länge / Länge in der Zeichnung")
-        row.addWidget(QLabel("Faktor"))
-        row.addWidget(self.factor)
-        lay.addLayout(row)
-        self.scale_state = QLabel()
-        lay.addWidget(self.scale_state)
+        self.factor.setToolTip("Faktor = echte Länge ÷ Länge in der Datei")
+        self.factor.setVisible(False)
+        row.addWidget(self.scale_combo, 1)
+        row.addWidget(self.factor, 1)
+        c.add(row)
+        self.scale_state = c.add(QLabel())
+        self.scale_state.setWordWrap(True)
         row = QHBoxLayout()
-        self.confirm_btn = QPushButton("Maßstab bestätigen")
+        self.confirm_btn = QPushButton("Stimmt so")
+        self.confirm_btn.setObjectName("primary")
         self.calib_btn = QPushButton("Kalibrieren …")
-        self.calib_btn.setToolTip("Element mit bekanntem Maß anklicken, dann Sollmaß eingeben")
+        self.calib_btn.setToolTip("Ein Element mit bekanntem Maß markieren und das echte Maß eingeben")
         row.addWidget(self.confirm_btn)
         row.addWidget(self.calib_btn)
-        lay.addLayout(row)
-        self.hints = QListWidget()
-        self.hints.setMaximumHeight(70)
-        self.hints.setToolTip("Doppelklick übernimmt den Vorschlag")
-        lay.addWidget(self.hints)
+        c.add(row)
+        self.hint_btn = c.add(QPushButton())
+        lay.addWidget(c)
 
-        lay.addWidget(Title("Abmessungen"))
-        self.dims = QLabel("–")
-        self.dims.setStyleSheet("font-size:13pt; font-weight:600;")
-        lay.addWidget(self.dims)
-        self.totals = QLabel("")
-        self.totals.setWordWrap(True)
-        lay.addWidget(self.totals)
+        self.sec_draw = Section("Zeichnung, Layer & Hinweise")
+        self.file_lbl = self.sec_draw.add(muted())
+        self.ign = self.sec_draw.add(QCheckBox("Strich-/Mittellinien und ausgeblendete Layer ignorieren"))
+        self.ign.setChecked(True)
+        self.dups = self.sec_draw.add(QCheckBox("Doppelte Linien automatisch entfernen"))
+        self.dups.setChecked(True)
+        self.sec_draw.add(muted("Layer (Haken = zählt mit):"))
+        self.layers = self.sec_draw.add(QListWidget())
+        self.layers.setMaximumHeight(120)
+        self.warn = self.sec_draw.add(muted())
+        lay.addWidget(self.sec_draw)
 
-        lay.addWidget(Title("Filter"))
-        self.ign_constr = QCheckBox("Strich-/Mittellinien & ausgeblendete Layer ignorieren")
-        self.ign_constr.setChecked(True)
-        self.rm_dups = QCheckBox("Doppelte Linien automatisch entfernen")
-        self.rm_dups.setChecked(True)
-        lay.addWidget(self.ign_constr)
-        lay.addWidget(self.rm_dups)
-        lay.addWidget(QLabel("Layer (Häkchen = wird geschnitten):"))
-        self.layers = QListWidget()
-        self.layers.setMinimumHeight(90)
-        lay.addWidget(self.layers, 1)
-
-        lay.addWidget(Title("Hinweise"))
-        self.warn = QLabel("")
-        self.warn.setWordWrap(True)
-        self.warn.setTextFormat(Qt.RichText)
-        lay.addWidget(self.warn)
-
-        self.scale_combo.currentIndexChanged.connect(self._combo_changed)
-        self.factor.valueChanged.connect(self._factor_changed)
+        self.scale_combo.currentIndexChanged.connect(self._combo)
+        self.factor.valueChanged.connect(self._factor)
         self.confirm_btn.clicked.connect(self._confirm)
         self.calib_btn.clicked.connect(self.calibrateRequested)
-        self.hints.itemDoubleClicked.connect(self._apply_hint)
-        self.ign_constr.toggled.connect(self._opts)
-        self.rm_dups.toggled.connect(self._opts)
-        self.layers.itemChanged.connect(self._layer_changed)
-        self.setEnabled(False)
+        self.hint_btn.clicked.connect(self._apply_hint)
+        self.ign.toggled.connect(self._opts)
+        self.dups.toggled.connect(self._opts)
+        self.layers.itemChanged.connect(self._layer)
+        self.set_project(None)
 
+    # ---------------------------------------------------------------- Projekt
     def set_project(self, p: Optional[Project]):
         self.project = p
         self._busy = True
-        self.setEnabled(p is not None)
         self.layers.clear()
-        self.hints.clear()
+        for w in (self.scale_combo, self.confirm_btn, self.calib_btn, self.all_btn, self.sec_draw):
+            w.setEnabled(p is not None)
+        self.hint_btn.setVisible(False)
         if p:
             d = p.drawing
-            import os
-            self.file_lbl.setText(f"<b>{os.path.basename(d.path)}</b><br>Format: {d.fmt} · "
-                                  f"Einheit: {d.unit_name} · {len(d.segments)} Elemente")
+            self.file_lbl.setText(f"{os.path.basename(d.path)} · {d.fmt} · Einheit {d.unit_name} · "
+                                  f"{len(d.segments)} Elemente")
             for name in d.layers:
                 it = QListWidgetItem(name)
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked if p.layer_enabled.get(name, True) else Qt.Unchecked)
                 self.layers.addItem(it)
-            for h in d.scale_hints:
-                it = QListWidgetItem(f"→ {scale_label(h.factor)} übernehmen ({h.reason})")
-                it.setData(Qt.UserRole, h.factor)
-                self.hints.addItem(it)
-            if not d.scale_hints:
-                self.hints.addItem("Keine Maßstabsangabe in der Datei gefunden.")
-            self.ign_constr.setChecked(p.ignore_construction)
-            self.rm_dups.setChecked(p.remove_duplicates)
-            self._show_factor(p.scale_factor)
-        else:
-            self.file_lbl.setText("Keine Datei geladen")
+            self.ign.setChecked(p.ignore_construction)
+            self.dups.setChecked(p.remove_duplicates)
+            hints = [h for h in d.scale_hints if abs(h.factor - p.scale_factor) > 1e-9]
+            if hints:
+                h = hints[0]
+                self.hint_btn.setText(f"Vorschlag: {scale_label(h.factor)} übernehmen")
+                self.hint_btn.setToolTip(h.reason)
+                self.hint_btn.setProperty("factor", h.factor)
+                self.hint_btn.setVisible(True)
         self._busy = False
+        if p:
+            self._show_factor(p.scale_factor)
         self.refresh()
+        self.show_selection(set())
 
     def _show_factor(self, f: float):
         self._busy = True
@@ -143,22 +261,23 @@ class DrawingPanel(QWidget):
             if abs(self.scale_combo.itemData(i) - f) / f < 1e-9:
                 idx = i
         self.scale_combo.setCurrentIndex(idx)
+        self.factor.setVisible(idx == self.scale_combo.count() - 1)
         self._busy = False
 
-    def _combo_changed(self, i):
+    def _combo(self, i):
         f = self.scale_combo.itemData(i)
+        self.factor.setVisible(f is None)
         if self._busy or f is None or not self.project:
             return
-        self._set_scale(f)
+        self.set_scale(f)
 
-    def _factor_changed(self, v):
-        if self._busy or not self.project:
-            return
-        self._set_scale(v)
+    def _factor(self, v):
+        if not self._busy and self.project:
+            self.set_scale(v)
 
-    def _set_scale(self, f: float, confirmed: bool = True):
+    def set_scale(self, f: float):
         self.project.scale_factor = f
-        self.project.scale_confirmed = confirmed
+        self.project.scale_confirmed = True
         self._show_factor(f)
         self.scaleChanged.emit()
 
@@ -167,308 +286,118 @@ class DrawingPanel(QWidget):
             self.project.scale_confirmed = True
             self.scaleChanged.emit()
 
-    def _apply_hint(self, it):
-        f = it.data(Qt.UserRole)
+    def _apply_hint(self):
+        f = self.hint_btn.property("factor")
         if f and self.project:
-            self._set_scale(float(f))
-
-    def apply_calibration(self, f: float):
-        self._set_scale(f)
+            self.hint_btn.setVisible(False)
+            self.set_scale(float(f))
 
     def _opts(self):
         if self._busy or not self.project:
             return
-        self.project.ignore_construction = self.ign_constr.isChecked()
-        self.project.remove_duplicates = self.rm_dups.isChecked()
+        self.project.ignore_construction = self.ign.isChecked()
+        self.project.remove_duplicates = self.dups.isChecked()
         self.optionsChanged.emit()
 
-    def _layer_changed(self, it):
+    def _layer(self, it):
         if self._busy or not self.project:
             return
         self.project.layer_enabled[it.text()] = it.checkState() == Qt.Checked
         self.optionsChanged.emit()
 
+    # ---------------------------------------------------------------- Anzeige
     def refresh(self):
         p = self.project
+        c = theme.c
         if not p:
-            self.dims.setText("–")
-            self.totals.setText("")
-            self.warn.setText("")
+            self.total.setText("–")
+            self.total_sub.setText("Zeichnung laden, um zu messen.")
             self.scale_state.setText("")
+            self.confirm_btn.setVisible(False)
+            self.same.setRowCount(0)
+            self.warn.setText("")
             return
-        ok = p.scale_confirmed
-        self.scale_state.setText(
-            badge(f"✓ Maßstab {scale_label(p.scale_factor)} bestätigt", True) if ok else
-            badge(f"⚠ Maßstab {scale_label(p.scale_factor)} NICHT bestätigt", False))
-        self.confirm_btn.setVisible(not ok)
+        stats = [s for s in p.stats() if s.group.cut]
+        total = sum(s.length for s in stats)
+        pierces = sum(s.pierces for s in stats)
         ext = p.extents()
-        if ext:
-            self.dims.setText(f"{fmt(ext[2] - ext[0], 3)} × {fmt(ext[3] - ext[1], 3)} mm")
+        dims = f"{fmt(ext[2] - ext[0], 2)} × {fmt(ext[3] - ext[1], 2)} mm" if ext else "–"
+        self.total.setText(f"{fmt(total, 3)} mm")
+        n_closed = sum(1 for k in p.contours if k.closed)
+        self.total_sub.setText(f"{n_closed} geschlossene Konturen · {pierces} Einstiche\nAußenmaß {dims}")
+        if p.scale_confirmed:
+            self.scale_state.setText(f"<span style='color:{c['ok']}'>✓ Maßstab {scale_label(p.scale_factor)}"
+                                     f" bestätigt</span>")
         else:
-            self.dims.setText("keine aktiven Elemente")
-        stats = [st for st in p.stats() if st.group.cut]
-        total = sum(st.length for st in stats)
-        pierces = sum(st.pierces for st in stats)
-        closed = sum(1 for c in p.contours if c.closed)
-        self.totals.setText(f"Schnittlänge gesamt: <b>{fmt(total, 3)} mm</b><br>"
-                            f"Konturen: {len(p.contours)} ({closed} geschlossen) · "
-                            f"Einstiche: {pierces}")
-        w = p.warnings()
-        self.warn.setText("<br>".join(("⚠ " + x) for x in w) if w else "✓ Keine Auffälligkeiten")
-
-
-# =====================================================================
-class GroupsPanel(QWidget):
-    assign = Signal(str)
-    newGroupFromSelection = Signal()
-    resetAuto = Signal()
-    groupsChanged = Signal()
-
-    def __init__(self):
-        super().__init__()
-        self.project: Optional[Project] = None
-        self.params: List[CutParam] = []
-        self._busy = False
-        lay = QVBoxLayout(self)
-        lay.addWidget(Title("Auswahl"))
-        self.sel = QLabel("Nichts ausgewählt.\nKlick = Kontur · Alt+Klick = Einzelelement · "
-                          "Shift = hinzufügen · Rahmen ziehen · Strg+A = alles")
-        self.sel.setWordWrap(True)
-        self.sel.setTextFormat(Qt.RichText)
-        self.sel.setMinimumHeight(70)
-        lay.addWidget(self.sel)
-        row = QHBoxLayout()
-        self.target = QComboBox()
-        b = QPushButton("Zuweisen")
-        b.clicked.connect(lambda: self.assign.emit(self.target.currentData()))
-        row.addWidget(QLabel("Auswahl →"))
-        row.addWidget(self.target, 1)
-        row.addWidget(b)
-        lay.addLayout(row)
-        row = QHBoxLayout()
-        nb = QPushButton("Neue Gruppe aus Auswahl")
-        nb.clicked.connect(self.newGroupFromSelection)
-        rb = QPushButton("Automatisch (Innen/Außen)")
-        rb.setToolTip("Alle manuellen Zuweisungen verwerfen")
-        rb.clicked.connect(self.resetAuto)
-        row.addWidget(nb)
-        row.addWidget(rb)
-        lay.addLayout(row)
-
-        lay.addWidget(Title("Schnittgruppen"))
-        hint = QLabel("Jede Gruppe kann eigene Schneidparameter haben (z.B. Außenkontur "
-                      "langsamer, anderes Material). „wie Hauptmaterial“ = Auswahl im Reiter Kalkulation.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color:#616161")
-        lay.addWidget(hint)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["", "Name (Doppelklick = umbenennen)", "Länge [mm]", "Einstiche"])
-        hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SingleSelection)
-        self.table.itemChanged.connect(self._name_edited)
-        self.table.itemSelectionChanged.connect(self._row_selected)
-        lay.addWidget(self.table, 1)
-
-        self.detail = QGroupBox("Parameter der markierten Gruppe")
-        f = QFormLayout(self.detail)
-        self.d_param = QComboBox()
-        self.d_param.setMinimumContentsLength(30)
-        self.d_param.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.d_speed = dspin(0, 0, 1e6, 0, 10, "mm/min")
-        self.d_speed.setSpecialValueText("aus Parameter")
-        self.d_cut = QCheckBox("wird geschnitten")
-        self.d_del = QPushButton("Gruppe löschen")
-        f.addRow("Schneidparameter", self.d_param)
-        f.addRow("Vorschub manuell", self.d_speed)
-        r = QHBoxLayout()
-        r.addWidget(self.d_cut)
-        r.addStretch(1)
-        r.addWidget(self.d_del)
-        f.addRow("", r)
-        lay.addWidget(self.detail)
-        self.d_param.currentIndexChanged.connect(self._d_param)
-        self.d_speed.valueChanged.connect(self._d_speed)
-        self.d_cut.toggled.connect(self._d_cut)
-        self.d_del.clicked.connect(self._d_delete)
-        self.setEnabled(False)
-
-    def set_params(self, params: List[CutParam]):
-        self.params = sorted(params, key=lambda p: (p.material.lower(), p.thickness, p.speed or 0))
-        self.rebuild()
-
-    def set_project(self, p: Optional[Project]):
-        self.project = p
-        self.setEnabled(p is not None)
-        self.rebuild()
-
-    def rebuild(self):
+            self.scale_state.setText(f"<span style='color:{c['err']}'><b>Bitte prüfen:</b> Ist das Teil "
+                                     f"wirklich {dims} groß?</span>")
+        self.confirm_btn.setVisible(not p.scale_confirmed)
         self._busy = True
-        sel = self.current_group()
-        self.table.setRowCount(0)
-        self.target.clear()
-        p = self.project
-        if not p:
-            self.detail.setEnabled(False)
-            self._busy = False
-            return
-        for g in p.groups:
-            self.target.addItem(g.name, g.id)
-        stats = {s.group.id: s for s in p.stats()}
-        self.table.setRowCount(len(p.groups))
-        for r, g in enumerate(p.groups):
-            cb = QToolButton()
-            cb.setStyleSheet(f"background:{g.color}; border:1px solid #555; min-width:18px;")
-            cb.setToolTip("Farbe ändern")
-            cb.clicked.connect(lambda _=False, gg=g: self._pick_color(gg))
-            self.table.setCellWidget(r, 0, cb)
-            it = QTableWidgetItem(g.name + ("" if g.cut else "  (nicht schneiden)"))
-            it.setData(Qt.UserRole, g.id)
-            self.table.setItem(r, 1, it)
-            st = stats.get(g.id)
-            for c, val in ((2, fmt(st.length, 3) if st else "0"), (3, str(st.pierces) if st else "0")):
-                ti = QTableWidgetItem(val)
-                ti.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                ti.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.table.setItem(r, c, ti)
-        row = next((i for i, g in enumerate(p.groups) if sel and g.id == sel.id), 0)
-        self.table.selectRow(row)
+        self.same.clearSelection()
+        groups = identical_groups(p.drawing.segments, p.contours, p.scale_factor)
+        self._groups = groups
+        self.same.setRowCount(len(groups))
+        for r, g in enumerate(groups):
+            self.same.setItem(r, 0, ro_item(f"{g.count}×", True))
+            it = ro_item(g.label)
+            it.setToolTip(g.label)
+            self.same.setItem(r, 1, it)
+            self.same.setItem(r, 2, ro_item(fmt(g.length_each, 3), True))
+            self.same.setItem(r, 3, ro_item(fmt(g.length_total, 3), True))
         self._busy = False
-        self._row_selected()
+        w = p.warnings()
+        self.warn.setText("<br>".join("⚠ " + x for x in w) if w else "✓ Keine Auffälligkeiten")
 
-    def current_group(self) -> Optional[CutGroup]:
-        if not self.project:
-            return None
-        r = self.table.currentRow()
-        if r < 0 or r >= len(self.project.groups):
-            return None
-        it = self.table.item(r, 1)
-        return self.project.group(it.data(Qt.UserRole)) if it else None
-
-    def _row_selected(self):
+    def _same_clicked(self):
         if self._busy:
             return
-        g = self.current_group()
-        self.detail.setEnabled(g is not None)
-        if not g:
-            return
-        self._busy = True
-        self.detail.setTitle(f"Parameter der Gruppe „{g.name}“")
-        self.d_param.clear()
-        self.d_param.addItem("wie Hauptmaterial (Reiter Kalkulation)", None)
-        for prm in self.params:
-            self.d_param.addItem(f"{prm.material} {fmt(prm.thickness, 2)} mm – {prm.label()}", prm.id)
-        i = self.d_param.findData(g.param_id) if g.param_id else 0
-        self.d_param.setCurrentIndex(max(i, 0))
-        self.d_speed.setValue(g.speed_override or 0)
-        self.d_cut.setChecked(g.cut)
-        self.d_param.setEnabled(g.cut)
-        self.d_speed.setEnabled(g.cut)
-        from ..core.project import G_INNER, G_OUTER, G_SKIP
-        self.d_del.setEnabled(g.id not in (G_OUTER, G_INNER, G_SKIP))
-        self._busy = False
+        rows = {i.row() for i in self.same.selectedIndexes()}
+        ids = []
+        for r in sorted(rows):
+            if r < len(self._groups):
+                ids += self._groups[r].contour_ids
+        if ids:
+            self.selectContours.emit(ids)
 
-    def _d_param(self, *_):
-        g = self.current_group()
-        if self._busy or not g:
-            return
-        g.param_id = self.d_param.currentData()
-        self.groupsChanged.emit()
-
-    def _d_speed(self, v):
-        g = self.current_group()
-        if self._busy or not g:
-            return
-        g.speed_override = v or None
-        self.groupsChanged.emit()
-
-    def _d_cut(self, on):
-        g = self.current_group()
-        if self._busy or not g:
-            return
-        g.cut = on
-        self.rebuild()
-        self.groupsChanged.emit()
-
-    def _d_delete(self):
-        g = self.current_group()
-        if not g or not self.project:
-            return
-        for k, v in list(self.project.assignment.items()):
-            if v == g.id:
-                del self.project.assignment[k]
-        self.project.groups.remove(g)
-        self.rebuild()
-        self.groupsChanged.emit()
-
-    def update_stats(self):
+    def show_selection(self, ids):
         p = self.project
-        if not p or self.table.rowCount() != len(p.groups):
-            self.rebuild()
-            return
-        self._busy = True
-        stats = {s.group.id: s for s in p.stats()}
-        for r, g in enumerate(p.groups):
-            st = stats.get(g.id)
-            self.table.item(r, 2).setText(fmt(st.length, 3) if st else "0")
-            self.table.item(r, 3).setText(str(st.pierces) if st else "0")
-        self._busy = False
-
-    def _pick_color(self, g: CutGroup):
-        c = QColorDialog.getColor(QColor(g.color), self, "Gruppenfarbe")
-        if c.isValid():
-            g.color = c.name()
-            self.rebuild()
-            self.groupsChanged.emit()
-
-    def _name_edited(self, it: QTableWidgetItem):
-        if self._busy or it.column() != 1 or not self.project:
-            return
-        g = self.project.group(it.data(Qt.UserRole))
-        name = it.text().replace("(nicht schneiden)", "").strip()
-        if g and name:
-            g.name = name
-            i = self.target.findData(g.id)
-            if i >= 0:
-                self.target.setItemText(i, g.name)
-            self.groupsChanged.emit()
-
-    def show_selection(self, p: Optional[Project], ids, segs: List[Segment]):
         if not p or not ids:
-            self.sel.setText("Nichts ausgewählt.<br>Klick = Kontur · Alt+Klick = Einzelelement · "
-                             "Shift = hinzufügen/entfernen · Rahmen ziehen · Strg+A = alles · "
-                             "Rechtsklick = Gruppe zuweisen")
+            self.sel.setText("–")
+            self.sel_sub.setText(self.HINT)
+            self.del_btn.setEnabled(False)
             return
+        self.del_btn.setEnabled(True)
         L = p.length_of(ids)
-        contours = {p.seg_contour.get(i) for i in ids if p.seg_contour.get(i) is not None}
-        txt = (f"<span style='font-size:15pt;font-weight:700'>{fmt(L, 3)} mm</span><br>"
-               f"{len(ids)} Element(e) · {len(contours)} Kontur(en) · {len(contours)} Einstich(e)")
+        contours = {p.seg_contour[i] for i in ids if i in p.seg_contour}
+        self.sel.setText(f"{fmt(L, 3)} mm")
         if len(ids) == 1:
-            i = next(iter(ids))
-            s = segs[i]
-            txt += f"<br>{s.describe()} · Layer „{s.layer}“"
+            sub = segment_info(p.drawing.segments[next(iter(ids))], p.scale_factor)
         elif len(contours) == 1:
-            c = p.contours[next(iter(contours))]
-            txt += f"<br>Kontur {'geschlossen' if c.closed else 'OFFEN'} ({c.kind})"
-        self.sel.setText(txt)
+            cc = p.contours[next(iter(contours))]
+            sub = f"{contour_label(p.drawing.segments, cc, p.scale_factor)}\n{len(ids)} Elemente"
+        else:
+            labels = {contour_label(p.drawing.segments, p.contours[ci], p.scale_factor) for ci in contours}
+            if len(labels) == 1 and contours:
+                sub = f"{len(contours)}× {labels.pop()}"
+            else:
+                sub = f"{len(contours)} Konturen · {len(ids)} Elemente"
+            loose = len([i for i in ids if i not in p.seg_contour])
+            if loose:
+                sub += f" · {loose} lose Elemente"
+        self.sel_sub.setText(sub)
 
 
-# =====================================================================
+# =====================================================================  Nesting-Vorschau
 class NestPreview(QWidget):
     def __init__(self):
         super().__init__()
         self.res: Optional[NestResult] = None
         self.plate = (300.0, 200.0)
         self.margin = 5.0
-        self.setMinimumHeight(170)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setMinimumHeight(130)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
-    def set_result(self, res: Optional[NestResult], plate, margin):
+    def set_result(self, res, plate, margin):
         self.res, self.plate, self.margin = res, plate, margin
         self.update()
 
@@ -478,30 +407,25 @@ class NestPreview(QWidget):
         W, H = self.plate
         if W <= 0 or H <= 0:
             return
-        r = self.rect().adjusted(8, 8, -8, -8)
+        c = theme.c
+        r = self.rect().adjusted(4, 4, -4, -4)
         s = min(r.width() / W, r.height() / H)
-        ox = r.x() + (r.width() - W * s) / 2
-        oy = r.y() + (r.height() - H * s) / 2
-        qp.translate(ox, oy + H * s)
+        qp.translate(r.x() + (r.width() - W * s) / 2, r.y() + (r.height() - H * s) / 2 + H * s)
         qp.scale(s, -s)
-        pen = QPen(QColor("#455a64"), 0)
-        qp.setPen(pen)
-        qp.setBrush(QColor("#eceff1"))
+        qp.setPen(QPen(QColor(c["border"]), 0))
+        qp.setBrush(QColor(c["alt"]))
         qp.drawRect(QRectF(0, 0, W, H))
-        qp.setPen(QPen(QColor("#90a4ae"), 0, Qt.DashLine))
-        qp.setBrush(Qt.NoBrush)
-        qp.drawRect(QRectF(self.margin, self.margin, W - 2 * self.margin, H - 2 * self.margin))
         if not self.res or not self.res.count or self.res.shape is None:
             return
         path = QPainterPath()
-        geoms = getattr(self.res.shape, "geoms", [self.res.shape])
-        for g in geoms:
-            if g.geom_type != "Polygon":
-                continue
-            path.addPolygon(QPolygonF([QPointF(x, y) for x, y in g.exterior.coords]))
-            path.closeSubpath()
-        qp.setPen(QPen(QColor("#1565c0"), 0))
-        qp.setBrush(QColor(21, 101, 192, 60))
+        for g in getattr(self.res.shape, "geoms", [self.res.shape]):
+            if g.geom_type == "Polygon":
+                path.addPolygon(QPolygonF([QPointF(x, y) for x, y in g.exterior.coords]))
+                path.closeSubpath()
+        acc = QColor(c["accent"])
+        qp.setPen(QPen(acc, 0))
+        acc.setAlpha(70)
+        qp.setBrush(acc)
         for x, y in self.res.positions[:5000]:
             qp.save()
             qp.translate(self.margin + x, self.margin + y)
@@ -509,110 +433,305 @@ class NestPreview(QWidget):
             qp.restore()
 
 
-class PlatePanel(QWidget):
-    changed = Signal()       # Nesting neu berechnen
-    pppChanged = Signal()    # nur Stück/Platte geändert
+# =====================================================================  Kalkulation
+class CalcPanel(QWidget):
+    changed = Signal()          # neu rechnen
+    nestChanged = Signal()      # Nesting neu
+    groupsChanged = Signal()
 
     def __init__(self, settings: Settings):
         super().__init__()
         self.settings = settings
+        self.params: List[CutParam] = []
+        self.project: Optional[Project] = None
         self.nest_count = 0
         self._busy = False
         lay = QVBoxLayout(self)
-        lay.addWidget(Title("Rohplatte"))
-        form = QFormLayout()
-        self.plate = QComboBox()
-        self.size = QLabel()
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(10)
+
+        # Material
+        c = Card("Material")
+        g = QGridLayout()
+        self.material = QComboBox()
+        self.thickness = QComboBox()
+        self.variant = QComboBox()
+        g.addWidget(self.material, 0, 0, 1, 2)
+        g.addWidget(self.thickness, 1, 0)
+        g.addWidget(self.variant, 1, 1)
+        g.setColumnStretch(0, 1)
+        g.setColumnStretch(1, 2)
+        c.add(g)
+        self.param_info = c.add(muted())
+        lay.addWidget(c)
+
+        # Ohne Zeichnung
+        self.manual = Card("Ohne Zeichnung rechnen")
+        f = QFormLayout()
+        self.man_len = dspin(0, 0, 1e9, 3, 1, "mm")
+        self.man_pierces = dspin(0, 0, 1e6, 0, 1)
+        f.addRow("Schnittlänge je Stück", self.man_len)
+        f.addRow("Einstiche je Stück", self.man_pierces)
+        self.manual.add(f)
+        lay.addWidget(self.manual)
+
+        # Platte
+        c = Card("Platte")
+        self.plate = c.add(QComboBox())
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Stück pro Platte"))
+        self.ppp = ispin(54, 0, 10**7)
+        self.ppp.setMinimumWidth(90)
+        self.auto = QCheckBox("automatisch")
+        row.addStretch(1)
+        row.addWidget(self.ppp)
+        row.addWidget(self.auto)
+        c.add(row)
+        self.nest_info = c.add(muted())
+        self.preview = c.add(NestPreview())
+        lay.addWidget(c)
+
+        # Preis
+        c = Card("Preis & Zeiten")
+        f = QFormLayout()
+        self.ek = dspin(10.0, 0, 1e7, 2, 1, "€")
+        self.factor = dspin(settings.factor, 0, 100, 2, 0.05)
+        self.factor.setToolTip("VK Material = EK × Faktor (1,30 = 30 % Aufschlag)")
+        self.takt = dspin(settings.takt_per_plate, 0, 1e6, 0, 10, "s")
+        self.takt.setToolTip("Zeit je Platte: Rohplatte einlegen und nach dem Schneiden "
+                             "samt aller geschnittenen Teile herausnehmen.")
+        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 2, 1, "s")
+        self.post_par = QCheckBox("läuft während des Schneidens")
+        self.post_par.setChecked(settings.post_parallel)
+        self.post_par.setToolTip("Die Teile einer Platte werden nachbearbeitet, während die nächste "
+                                 "Platte geschnitten wird.\nBerechnet wird nur die Zeit, die länger "
+                                 "dauert als das Lasern.")
+        self.qty = ispin(0, 0, 10**9, "Stück")
+        self.qty.setSpecialValueText("–")
+        f.addRow("Einkauf je Platte", self.ek)
+        f.addRow("Faktor Material", self.factor)
+        f.addRow("Ein- und Auslegen (Taktzeit)", self.takt)
+        f.addRow("Nachbearbeitung je Stück", self.post_piece)
+        f.addRow("", self.post_par)
+        f.addRow("Stückzahl Auftrag", self.qty)
+        c.add(f)
+        self.time_info = c.add(muted())
+        lay.addWidget(c)
+
+        # Erweitert
+        s = Section("Laser & Stundensätze")
+        f = QFormLayout()
+        self.speed = dspin(0, 0, 1e6, 0, 10, "mm/min")
+        self.speed_note = muted()
+        self.pierce = dspin(settings.pierce_time, 0, 600, 2, 0.1, "s")
+        self.pierce_note = muted()
+        self.gas_rate = dspin(settings.gas_rate_default, 0, 10000, 2, 1, "€/h")
+        self.r_cut = dspin(settings.rate_cut, 0, 10000, 2, 5, "€/h")
+        self.r_takt = dspin(settings.rate_takt, 0, 10000, 2, 5, "€/h")
+        self.r_post = dspin(settings.rate_post, 0, 10000, 2, 5, "€/h")
+        self.fixed = dspin(0, 0, 1e7, 2, 5, "€")
+        self.full = QCheckBox("Angebrochene Platte voll berechnen")
+        self.rounding = QComboBox()
+        self.rounding.addItem("wie Excel (aufrunden je Schritt)", "excel")
+        self.rounding.addItem("exakt (erst am Ende runden)", "exakt")
+        self.rounding.setCurrentIndex(0 if settings.rounding == "excel" else 1)
+        f.addRow("Vorschub", self.speed)
+        f.addRow("", self.speed_note)
+        f.addRow("Einstechzeit je Einstich", self.pierce)
+        f.addRow("", self.pierce_note)
+        f.addRow("Gaskosten", self.gas_rate)
+        f.addRow("Stundensatz Laser", self.r_cut)
+        f.addRow("Stundensatz Ein-/Auslegen", self.r_takt)
+        f.addRow("Stundensatz Nachbearbeitung", self.r_post)
+        f.addRow("Fixkosten je Auftrag", self.fixed)
+        f.addRow("", self.full)
+        f.addRow("Rundung", self.rounding)
+        s.add(f)
+        lay.addWidget(s)
+
+        s = Section("Schnittbereiche (unterschiedlich schneiden)")
+        s.add(muted("Außen- und Innenkonturen werden automatisch erkannt. Weitere Bereiche: in der "
+                    "Zeichnung markieren → Rechtsklick → „Anders schneiden“."))
+        self.gtable = compact_table(["", "Bereich", "Länge mm", "Einst."])
+        hh = self.gtable.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.gtable.setSelectionMode(QTableWidget.SingleSelection)
+        self.gtable.setEditTriggers(QTableWidget.DoubleClicked)
+        self.gtable.setMaximumHeight(150)
+        s.add(self.gtable)
+        f = QFormLayout()
+        self.g_param = QComboBox()
+        self.g_param.setMinimumContentsLength(20)
+        self.g_param.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.g_speed = dspin(0, 0, 1e6, 0, 10, "mm/min")
+        self.g_speed.setSpecialValueText("wie Parameter")
+        self.g_cut = QCheckBox("wird geschnitten")
+        self.g_del = QPushButton("Bereich löschen")
+        f.addRow("Parameter", self.g_param)
+        f.addRow("Vorschub", self.g_speed)
+        r = QHBoxLayout()
+        r.addWidget(self.g_cut)
+        r.addStretch(1)
+        r.addWidget(self.g_del)
+        f.addRow("", r)
+        s.add(f)
+        self.sec_groups = s
+        lay.addWidget(s)
+
+        s = Section("Platte: Rand & Abstände")
+        f = QFormLayout()
         self.margin = dspin(settings.margin, 0, 1000, 1, 0.5, "mm")
         self.gap = dspin(settings.gap, 0, 1000, 1, 0.5, "mm")
         self.rot = QCheckBox("90° drehen erlaubt")
         self.rot.setChecked(settings.allow_rotation)
-        self.stag = QCheckBox("Versetzte Reihen erlaubt (z.B. Ronden)")
+        self.stag = QCheckBox("versetzte Reihen erlaubt")
         self.stag.setChecked(settings.allow_stagger)
         self.parts = ispin(1, 1, 100000)
-        self.parts.setToolTip("Wie viele Teile enthält die Zeichnung? (Normalerweise 1)")
-        form.addRow("Format", self.plate)
-        form.addRow("Größe", self.size)
-        form.addRow("Rand zur Plattenkante", self.margin)
-        form.addRow("Abstand zwischen Teilen", self.gap)
-        form.addRow("", self.rot)
-        form.addRow("", self.stag)
-        form.addRow("Teile in der Zeichnung", self.parts)
-        lay.addLayout(form)
-        lay.addWidget(hline())
-        lay.addWidget(Title("Stück pro Platte"))
-        self.result = QLabel("–")
-        self.result.setWordWrap(True)
-        lay.addWidget(self.result)
-        row = QHBoxLayout()
-        self.auto = QCheckBox("automatisch berechnen")
-        self.auto.setChecked(True)
-        self.ppp = ispin(1, 0, 10**7, "Stück")
-        self.ppp.setEnabled(False)
-        row.addWidget(self.auto)
-        row.addWidget(self.ppp)
-        lay.addLayout(row)
-        self.preview = NestPreview()
-        lay.addWidget(self.preview, 1)
-        note = QLabel("Abschätzung (Raster/Versatz) fürs Angebot – das finale Nesting macht die "
-                      "Lasersoftware. Bei Bedarf Häkchen entfernen und Wert manuell eintragen.")
-        note.setWordWrap(True)
-        note.setStyleSheet("color:#757575; font-size:8pt")
-        lay.addWidget(note)
-        self.reload_plates()
-        for w in (self.margin, self.gap):
-            w.valueChanged.connect(self._ch)
-        self.rot.toggled.connect(self._ch)
-        self.stag.toggled.connect(self._ch)
-        self.parts.valueChanged.connect(self._ch)
-        self.plate.currentIndexChanged.connect(self._ch)
-        self.auto.toggled.connect(self._auto_toggled)
-        self.ppp.valueChanged.connect(lambda _: None if self._busy else self.pppChanged.emit())
+        self.parts.setToolTip("Wenn in der Datei mehrere gleiche Teile liegen, hier die Anzahl eintragen.")
+        f.addRow("Rand zur Plattenkante", self.margin)
+        f.addRow("Abstand zwischen Teilen", self.gap)
+        f.addRow("", self.rot)
+        f.addRow("", self.stag)
+        f.addRow("Teile in der Zeichnung", self.parts)
+        s.add(f)
+        self.sec_plate = s
+        lay.addWidget(s)
 
+        s = Section("Kopfdaten für das PDF")
+        f = QFormLayout()
+        self.h_customer, self.h_drawing, self.h_custfile, self.h_supplier, self.h_notes = (
+            QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit(), QLineEdit())
+        for lab, w in (("Kunde", self.h_customer), ("Zeichnungsnummer", self.h_drawing),
+                       ("Dateiname Kunde", self.h_custfile), ("Lieferant", self.h_supplier),
+                       ("Besonderes", self.h_notes)):
+            f.addRow(lab, w)
+        s.add(f)
+        lay.addWidget(s)
+
+        s = Section("Rechenweg (wie in der Excel)")
+        self.res_table = compact_table(["", ""])
+        self.res_table.horizontalHeader().setVisible(False)
+        self.res_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.res_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.res_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        s.add(self.res_table)
+        lay.addWidget(s)
+        lay.addStretch(1)
+
+        # Signale
+        self.material.currentIndexChanged.connect(self._material_changed)
+        self.thickness.currentIndexChanged.connect(self._thickness_changed)
+        self.variant.currentIndexChanged.connect(self._variant_changed)
+        for w in (self.speed, self.gas_rate, self.pierce, self.man_len, self.man_pierces, self.ek,
+                  self.factor, self.fixed, self.takt, self.post_piece, self.r_cut, self.r_takt,
+                  self.r_post):
+            w.valueChanged.connect(self._ch)
+        self.qty.valueChanged.connect(self._ch)
+        self.full.toggled.connect(self._ch)
+        self.post_par.toggled.connect(self._ch)
+        self.rounding.currentIndexChanged.connect(self._ch)
+        self.speed.valueChanged.connect(self._notes)
+        self.pierce.valueChanged.connect(self._notes)
+        self.ppp.valueChanged.connect(self._ch)
+        self.auto.toggled.connect(self._auto)
+        for w in (self.margin, self.gap):
+            w.valueChanged.connect(self._nest)
+        for w in (self.rot, self.stag):
+            w.toggled.connect(self._nest)
+        self.parts.valueChanged.connect(self._nest)
+        self.plate.currentIndexChanged.connect(self._nest)
+        self.gtable.itemSelectionChanged.connect(self._g_row)
+        self.gtable.itemChanged.connect(self._g_name)
+        self.g_param.currentIndexChanged.connect(self._g_param)
+        self.g_speed.valueChanged.connect(self._g_speed)
+        self.g_cut.toggled.connect(self._g_cut)
+        self.g_del.clicked.connect(self._g_delete)
+        self.reload_plates()
+        self.set_has_drawing(False)
+
+    # ---------------------------------------------------------------- Einstellungen
+    def apply_settings(self, old: Settings, new: Settings):
+        """Neue Standardwerte aus den Einstellungen übernehmen.
+
+        Felder, die in dieser Kalkulation von Hand geändert wurden (Wert ≠ alter Standard),
+        bleiben unverändert. Die Einstechzeit aus der Schneidparameter-Liste hat Vorrang.
+        """
+        self.settings = new
+        prm = self.current_param()
+        pairs = [
+            (self.takt, old.takt_per_plate, new.takt_per_plate),
+            (self.post_piece, old.post_per_piece, new.post_per_piece),
+            (self.r_cut, old.rate_cut, new.rate_cut),
+            (self.r_takt, old.rate_takt, new.rate_takt),
+            (self.r_post, old.rate_post, new.rate_post),
+            (self.factor, old.factor, new.factor),
+            (self.margin, old.margin, new.margin),
+            (self.gap, old.gap, new.gap),
+        ]
+        if not (prm and prm.pierce_time):
+            pairs.append((self.pierce, old.pierce_time, new.pierce_time))
+        gas = prm.gas if prm else ""
+        pairs.append((self.gas_rate, old.gas_rate(gas), new.gas_rate(gas)))
+        self._busy = True
+        for w, o, n in pairs:
+            if abs(w.value() - o) < 1e-9:
+                w.setValue(n)
+        if self.post_par.isChecked() == old.post_parallel:
+            self.post_par.setChecked(new.post_parallel)
+        if self.rot.isChecked() == old.allow_rotation:
+            self.rot.setChecked(new.allow_rotation)
+        if self.stag.isChecked() == old.allow_stagger:
+            self.stag.setChecked(new.allow_stagger)
+        if self.rounding.currentData() == old.rounding:
+            self.rounding.setCurrentIndex(max(self.rounding.findData(new.rounding), 0))
+        self._busy = False
+        self.reload_plates()
+        self._notes()
+        self.nestChanged.emit()
+
+    # ---------------------------------------------------------------- Platte
     def reload_plates(self):
         self._busy = True
-        cur = self.plate.currentText() or self.settings.default_plate
+        cur = self.plate.currentData() or self.settings.default_plate
         self.plate.clear()
         for pf in self.settings.plate_formats:
-            self.plate.addItem(pf.name)
-        i = self.plate.findText(cur)
+            self.plate.addItem(f"{pf.name}  ({fmt(pf.width, 0)} × {fmt(pf.height, 0)} mm)", pf.name)
+        i = self.plate.findData(cur)
         self.plate.setCurrentIndex(max(i, 0))
         self._busy = False
-        self._update_size()
+
+    def plate_name(self) -> str:
+        return self.plate.currentData() or ""
 
     def plate_size(self):
-        pf = self.settings.plate(self.plate.currentText())
+        pf = self.settings.plate(self.plate_name())
         return (pf.width, pf.height) if pf else (0.0, 0.0)
 
-    def _update_size(self):
-        w, h = self.plate_size()
-        self.size.setText(f"{fmt(w, 1)} × {fmt(h, 1)} mm")
+    def _nest(self, *_):
+        if not self._busy:
+            self.nestChanged.emit()
 
-    def _ch(self, *_):
-        if self._busy:
-            return
-        self._update_size()
-        self.changed.emit()
-
-    def _auto_toggled(self, on):
+    def _auto(self, on):
         self.ppp.setEnabled(not on)
         if on:
             self._busy = True
             self.ppp.setValue(self.nest_count)
             self._busy = False
-        self.changed.emit()
+        if not self._busy:
+            self.nestChanged.emit()
 
     def set_nest(self, res: Optional[NestResult]):
         self.nest_count = res.count * self.parts.value() if res else 0
         if res is None:
-            self.result.setText("Kein geschlossener Umriss – Stück pro Platte bitte manuell eintragen.")
-            if self.auto.isChecked():
-                self.auto.setChecked(False)
+            self.nest_info.setText("Kein geschlossener Umriss – Stück pro Platte bitte selbst eintragen.")
         else:
             t = res.describe()
             if self.parts.value() > 1:
-                t += f"<br>× {self.parts.value()} Teile je Zeichnung = <b>{self.nest_count} Stück</b>"
-            self.result.setText(f"<b>{t}</b>")
+                t += f" × {self.parts.value()} Teile = {self.nest_count} Stück"
+            self.nest_info.setText(t)
         if self.auto.isChecked():
             self._busy = True
             self.ppp.setValue(self.nest_count)
@@ -622,156 +741,35 @@ class PlatePanel(QWidget):
     def pieces_per_plate(self) -> int:
         return self.ppp.value()
 
+    def set_has_drawing(self, has: bool):
+        self.manual.setVisible(not has)
+        self.sec_groups.setVisible(has)
+        self.preview.setVisible(has)
+        self.nest_info.setVisible(has)
+        self.auto.setVisible(has)
+        if not has:
+            self._busy = True
+            self.auto.setChecked(False)
+            self.ppp.setEnabled(True)
+            self._busy = False
+        elif not self.auto.isChecked():
+            self._busy = True
+            self.auto.setChecked(True)
+            self.ppp.setEnabled(False)
+            self._busy = False
 
-# =====================================================================
-class CalcPanel(QWidget):
-    changed = Signal()
-    materialChanged = Signal()
-
-    def __init__(self, settings: Settings):
-        super().__init__()
-        self.settings = settings
-        self.params: List[CutParam] = []
-        self._busy = False
-        inner = QWidget()
-        lay = QVBoxLayout(inner)
-
-        # Kopf
-        box = QGroupBox("Kopfdaten (für den Ausdruck)")
-        box.setCheckable(True)
-        box.setChecked(False)
-        f = QFormLayout(box)
-        self.h_customer = QLineEdit()
-        self.h_drawing = QLineEdit()
-        self.h_custfile = QLineEdit()
-        self.h_supplier = QLineEdit()
-        self.h_notes = QLineEdit()
-        for lab, w in (("Kunde", self.h_customer), ("Zeichnungsnummer", self.h_drawing),
-                       ("Dateiname Kunde", self.h_custfile), ("Material-Lieferant", self.h_supplier),
-                       ("Besonderes", self.h_notes)):
-            f.addRow(lab, w)
-        box.toggled.connect(lambda on: [f.itemAt(i).widget().setVisible(on)
-                                        for i in range(f.count()) if f.itemAt(i).widget()])
-        for i in range(f.count()):
-            if f.itemAt(i).widget():
-                f.itemAt(i).widget().setVisible(False)
-        lay.addWidget(box)
-
-        # Material
-        lay.addWidget(Title("Hauptmaterial & Schneidparameter"))
-        f = QFormLayout()
-        self.material = QComboBox()
-        self.material.setEditable(False)
-        self.thickness = QComboBox()
-        self.variant = QComboBox()
-        self.speed = dspin(0, 0, 1e6, 0, 10, "mm/min")
-        self.speed_note = QLabel("")
-        self.gas_lbl = QLabel("–")
-        self.gas_rate = dspin(settings.gas_rate_default, 0, 10000, 2, 1, "€/h")
-        self.pierce = dspin(settings.pierce_time, 0, 600, 2, 0.1, "s")
-        f.addRow("Material", self.material)
-        f.addRow("Stärke", self.thickness)
-        f.addRow("Parameter", self.variant)
-        r = QHBoxLayout()
-        r.addWidget(self.speed)
-        r.addWidget(self.speed_note)
-        f.addRow("Schneidgeschwindigkeit", r)
-        f.addRow("Gas / Druck", self.gas_lbl)
-        f.addRow("Gaskosten", self.gas_rate)
-        f.addRow("Einstechzeit je Einstich", self.pierce)
-        lay.addLayout(f)
-
-        # Ohne Zeichnung
-        self.manual_box = QGroupBox("Ohne Zeichnung (manuelle Eingabe)")
-        f = QFormLayout(self.manual_box)
-        self.man_len = dspin(0, 0, 1e9, 3, 1, "mm")
-        self.man_pierces = dspin(0, 0, 1e6, 2, 1)
-        f.addRow("Schnittlänge je Stück", self.man_len)
-        f.addRow("Einstiche je Stück", self.man_pierces)
-        lay.addWidget(self.manual_box)
-
-        lay.addWidget(Title("Material & Menge"))
-        f = QFormLayout()
-        self.ek = dspin(10.0, 0, 1e7, 2, 1, "€")
-        self.factor = dspin(settings.factor, 0, 100, 2, 0.05)
-        self.factor.setToolTip("1,30 = 30 % Aufschlag auf den Materialeinkauf")
-        self.qty = ispin(0, 0, 10**9, "Stück")
-        self.qty.setSpecialValueText("– (nur Plattenpreis)")
-        self.full = QCheckBox("Angebrochene Platte voll berechnen")
-        self.fixed = dspin(0, 0, 1e7, 2, 5, "€")
-        f.addRow("EK Material (Platte)", self.ek)
-        f.addRow("Faktor / Marge", self.factor)
-        f.addRow("Stückzahl Auftrag", self.qty)
-        f.addRow("", self.full)
-        f.addRow("Fixkosten (Rüsten, CAM)", self.fixed)
-        lay.addLayout(f)
-
-        lay.addWidget(Title("Zeiten & Stundensätze"))
-        f = QFormLayout()
-        self.takt_piece = dspin(settings.takt_per_piece, 0, 1e6, 2, 1, "s")
-        self.takt_piece.setToolTip("Handhabung je Teil (Teil entnehmen, ablegen, prüfen)")
-        self.takt_plate = dspin(settings.takt_per_plate, 0, 1e6, 2, 10, "s")
-        self.takt_plate.setToolTip("Handhabung je Platte (Platte einlegen, Nullpunkt, Restgitter raus)")
-        self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 2, 1, "s")
-        self.r_cut = dspin(settings.rate_cut, 0, 10000, 2, 5, "€/h")
-        self.r_takt = dspin(settings.rate_takt, 0, 10000, 2, 5, "€/h")
-        self.r_post = dspin(settings.rate_post, 0, 10000, 2, 5, "€/h")
-        self.rounding = QComboBox()
-        self.rounding.addItem("Excel-kompatibel (Aufrunden je Schritt)", "excel")
-        self.rounding.addItem("Exakt (erst am Ende runden)", "exakt")
-        f.addRow("Taktzeit je Stück", self.takt_piece)
-        f.addRow("Taktzeit je Platte", self.takt_plate)
-        f.addRow("Nachbearbeitung je Stück", self.post_piece)
-        f.addRow("Stundensatz Schneiden", self.r_cut)
-        f.addRow("Stundensatz Taktzeit", self.r_takt)
-        f.addRow("Stundensatz Nachbearbeitung", self.r_post)
-        f.addRow("Rundung", self.rounding)
-        lay.addLayout(f)
-
-        lay.addWidget(Title("Ergebnis je Platte"))
-        self.res_table = QTableWidget(0, 2)
-        self.res_table.horizontalHeader().setVisible(False)
-        self.res_table.verticalHeader().setVisible(False)
-        self.res_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.res_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.res_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.res_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lay.addWidget(self.res_table)
-        self.problems = QLabel("")
-        self.problems.setWordWrap(True)
-        self.problems.setStyleSheet("color:#b71c1c; font-weight:600")
-        lay.addWidget(self.problems)
-        lay.addStretch(1)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(_scroll(inner))
-
-        self.material.currentIndexChanged.connect(self._material_changed)
-        self.thickness.currentIndexChanged.connect(self._thickness_changed)
-        self.variant.currentIndexChanged.connect(self._variant_changed)
-        for w in (self.speed, self.gas_rate, self.pierce, self.man_len, self.man_pierces, self.ek,
-                  self.factor, self.fixed, self.takt_piece, self.takt_plate, self.post_piece,
-                  self.r_cut, self.r_takt, self.r_post):
-            w.valueChanged.connect(self._ch)
-        self.qty.valueChanged.connect(self._ch)
-        self.full.toggled.connect(self._ch)
-        self.rounding.currentIndexChanged.connect(self._ch)
-        self.speed.valueChanged.connect(self._speed_note)
-        self.rounding.setCurrentIndex(0 if settings.rounding == "excel" else 1)
-
-    # ------------------------------------------------------------ Parameter
+    # ---------------------------------------------------------------- Parameter
     def set_params(self, params: List[CutParam]):
-        self.params = params
+        self.params = sorted(params, key=lambda p: (p.material.lower(), p.thickness, p.speed or 0))
         cur = self.material.currentText()
         self._busy = True
         self.material.clear()
-        mats = sorted({p.material for p in params}, key=str.lower)
-        self.material.addItems(mats)
+        self.material.addItems(sorted({p.material for p in params}, key=str.lower))
         i = self.material.findText(cur) if cur else self.material.findText("Edelstahl V2A")
         self.material.setCurrentIndex(max(i, 0))
         self._busy = False
         self._material_changed()
+        self.rebuild_groups()
 
     def _material_changed(self, *_):
         if self._busy:
@@ -780,8 +778,7 @@ class CalcPanel(QWidget):
         cur = self.thickness.currentData()
         self._busy = True
         self.thickness.clear()
-        ths = sorted({p.thickness for p in self.params if p.material == mat})
-        for t in ths:
+        for t in sorted({p.thickness for p in self.params if p.material == mat}):
             self.thickness.addItem(f"{fmt(t, 2)} mm", t)
         i = self.thickness.findData(cur) if cur is not None else -1
         if i < 0:
@@ -793,22 +790,20 @@ class CalcPanel(QWidget):
     def _thickness_changed(self, *_):
         if self._busy:
             return
-        mat = self.material.currentText()
-        t = self.thickness.currentData()
+        mat, t = self.material.currentText(), self.thickness.currentData()
         self._busy = True
         self.variant.clear()
         for p in self.params:
             if p.material == mat and p.thickness == t:
-                self.variant.addItem(p.label(), p.id)
+                pr = f" · {fmt(p.pressure, 0)} bar" if p.pressure not in (None, "") else ""
+                self.variant.addItem(f"{p.gas or '–'}{pr}" + (f" · {p.comment}" if p.comment else ""), p.id)
+        self.variant.setVisible(self.variant.count() > 1)
         self._busy = False
         self._variant_changed()
 
     def current_param(self) -> Optional[CutParam]:
         pid = self.variant.currentData()
-        for p in self.params:
-            if p.id == pid:
-                return p
-        return None
+        return next((p for p in self.params if p.id == pid), None)
 
     def select_param(self, pid: str):
         p = next((x for x in self.params if x.id == pid), None)
@@ -829,80 +824,203 @@ class CalcPanel(QWidget):
         self._busy = True
         if p:
             self.speed.setValue(p.speed or 0)
-            pr = f", {fmt(p.pressure, 1)} bar" if p.pressure not in (None, "") else ""
-            self.gas_lbl.setText(f"{p.gas or '–'}{pr}")
             self.gas_rate.setValue(self.settings.gas_rate(p.gas))
             self.pierce.setValue(p.pierce_time if p.pierce_time else self.settings.pierce_time)
-        else:
-            self.gas_lbl.setText("–")
         self._busy = False
-        self._speed_note()
-        self.materialChanged.emit()
+        self._notes()
         self.changed.emit()
 
-    def _speed_note(self, *_):
+    def _notes(self, *_):
         p = self.current_param()
+        c = theme.c
         v = self.speed.value()
         if p is None:
+            self.param_info.setText("Keine Schneidparameter vorhanden – bitte unter "
+                                    "„Schneidparameter“ anlegen.")
             self.speed_note.setText("")
-        elif not p.speed:
-            self.speed_note.setText("<span style='color:#b71c1c'>kein Wert in der Liste!</span>")
-        elif abs((p.speed or 0) - v) > 1e-9:
-            self.speed_note.setText(f"<span style='color:#e65100'>manuell (Liste: {fmt(p.speed, 0)})</span>")
+            self.pierce_note.setText("")
+            return
+        pr = f" · {fmt(p.pressure, 1)} bar" if p.pressure not in (None, "") else ""
+        if not p.speed:
+            note = f"<span style='color:{c['err']}'>kein Vorschub in der Liste!</span>"
+        elif abs(p.speed - v) > 1e-9:
+            note = f"<span style='color:{c['warn']}'>von Hand geändert (Liste: {fmt(p.speed, 0)})</span>"
         else:
-            self.speed_note.setText("<span style='color:#2e7d32'>aus Liste</span>")
+            note = "aus der Parameterliste"
+        self.speed_note.setText(note)
+        if p.pierce_time:
+            self.pierce_note.setText(f"aus der Parameterliste ({fmt(p.pierce_time, 2)} s)")
+        elif abs(self.pierce.value() - self.settings.pierce_time) > 1e-9:
+            self.pierce_note.setText(f"<span style='color:{c['warn']}'>von Hand geändert "
+                                     f"(Einstellungen: {fmt(self.settings.pierce_time, 2)} s)</span>")
+        else:
+            self.pierce_note.setText("aus den Einstellungen")
+        self.param_info.setText(f"Vorschub {fmt(v, 0)} mm/min · {p.gas or '–'}{pr} · "
+                                f"Einstechen {fmt(self.pierce.value(), 2)} s<br>{note}")
 
     def _ch(self, *_):
         if not self._busy:
             self.changed.emit()
 
-    def set_has_drawing(self, has: bool):
-        self.manual_box.setVisible(not has)
+    # ---------------------------------------------------------------- Schnittbereiche
+    def set_project(self, p: Optional[Project]):
+        self.project = p
+        self.set_has_drawing(p is not None)
+        self.rebuild_groups()
 
-    # ------------------------------------------------------------ Ergebnis
+    def rebuild_groups(self):
+        p = self.project
+        self._busy = True
+        sel = self.current_group()
+        self.gtable.setRowCount(0)
+        if not p:
+            self._busy = False
+            return
+        stats = {s.group.id: s for s in p.stats()}
+        self.gtable.setRowCount(len(p.groups))
+        for r, g in enumerate(p.groups):
+            cb = QToolButton()
+            cb.setToolTip("Farbe ändern")
+            cb.setStyleSheet(f"background:{theme.group_color(g.color).name()}; border:1px solid {theme.c['border']};"
+                             "border-radius:4px; min-width:16px;")
+            cb.clicked.connect(lambda _=False, gg=g: self._pick_color(gg))
+            self.gtable.setCellWidget(r, 0, cb)
+            it = QTableWidgetItem(g.name)
+            it.setData(Qt.UserRole, g.id)
+            self.gtable.setItem(r, 1, it)
+            st = stats.get(g.id)
+            self.gtable.setItem(r, 2, ro_item(fmt(st.length, 1) if st else "0", True))
+            self.gtable.setItem(r, 3, ro_item(str(st.pierces) if st else "0", True))
+        row = next((i for i, g in enumerate(p.groups) if sel and g.id == sel.id), 0)
+        self.gtable.selectRow(row)
+        self._busy = False
+        self._g_row()
+
+    def update_group_stats(self):
+        p = self.project
+        if not p or self.gtable.rowCount() != len(p.groups):
+            self.rebuild_groups()
+            return
+        stats = {s.group.id: s for s in p.stats()}
+        self._busy = True
+        for r, g in enumerate(p.groups):
+            st = stats.get(g.id)
+            self.gtable.item(r, 2).setText(fmt(st.length, 1) if st else "0")
+            self.gtable.item(r, 3).setText(str(st.pierces) if st else "0")
+        self._busy = False
+
+    def current_group(self) -> Optional[CutGroup]:
+        if not self.project:
+            return None
+        r = self.gtable.currentRow()
+        it = self.gtable.item(r, 1) if r >= 0 else None
+        return self.project.group(it.data(Qt.UserRole)) if it else None
+
+    def _g_row(self):
+        if self._busy:
+            return
+        g = self.current_group()
+        for w in (self.g_param, self.g_speed, self.g_cut, self.g_del):
+            w.setEnabled(g is not None)
+        if not g:
+            return
+        self._busy = True
+        self.g_param.clear()
+        self.g_param.addItem("wie Material oben", None)
+        for prm in self.params:
+            self.g_param.addItem(f"{prm.material} {fmt(prm.thickness, 2)} mm · {prm.label()}", prm.id)
+        i = self.g_param.findData(g.param_id) if g.param_id else 0
+        self.g_param.setCurrentIndex(max(i, 0))
+        self.g_speed.setValue(g.speed_override or 0)
+        self.g_cut.setChecked(g.cut)
+        self.g_param.setEnabled(g.cut)
+        self.g_speed.setEnabled(g.cut)
+        self.g_del.setEnabled(g.id not in (G_OUTER, G_INNER, G_SKIP))
+        self._busy = False
+
+    def _g_name(self, it):
+        if self._busy or it.column() != 1 or not self.project:
+            return
+        g = self.project.group(it.data(Qt.UserRole))
+        if g and it.text().strip():
+            g.name = it.text().strip()
+            self.groupsChanged.emit()
+
+    def _g_param(self, *_):
+        g = self.current_group()
+        if not self._busy and g:
+            g.param_id = self.g_param.currentData()
+            self.groupsChanged.emit()
+
+    def _g_speed(self, v):
+        g = self.current_group()
+        if not self._busy and g:
+            g.speed_override = v or None
+            self.groupsChanged.emit()
+
+    def _g_cut(self, on):
+        g = self.current_group()
+        if not self._busy and g:
+            g.cut = on
+            self._g_row()
+            self.groupsChanged.emit()
+
+    def _g_delete(self):
+        g = self.current_group()
+        if not g or not self.project:
+            return
+        for k, v in list(self.project.assignment.items()):
+            if v == g.id:
+                del self.project.assignment[k]
+        self.project.groups.remove(g)
+        self.rebuild_groups()
+        self.groupsChanged.emit()
+
+    def _pick_color(self, g: CutGroup):
+        col = QColorDialog.getColor(QColor(g.color), self, "Farbe wählen")
+        if col.isValid():
+            g.color = col.name()
+            self.rebuild_groups()
+            self.groupsChanged.emit()
+
+    # ---------------------------------------------------------------- Ergebnis
     def show_result(self, r: CalcResult, ppp: int):
+        if r.post_parallel > 0:
+            post = (f"{fmt_time(r.post_time)}  (gesamt {fmt(r.post_total, 0)} s, davon "
+                    f"{fmt(r.post_parallel, 0)} s während des Schneidens)")
+        else:
+            post = fmt_time(r.post_time)
+        self.time_info.setText(f"Laser {fmt(r.laser_time / 60, 1)} min · Ein-/Auslegen "
+                               f"{fmt(r.takt_time / 60, 1)} min · Nachbearbeitung berechnet "
+                               f"{fmt(r.post_time / 60, 1)} min (pro Platte)")
         rows = [
-            ("Stück pro Platte", f"{ppp} Stück"),
-            ("Umfang pro Platte (Schnittlänge)", f"{fmt(r.perimeter_plate, 2)} mm"),
+            ("Stück pro Platte", f"{ppp}"),
+            ("Schnittlänge pro Platte", f"{fmt(r.perimeter_plate, 2)} mm"),
             ("Schneidzeit", fmt_time(r.cut_time)),
             ("Einstechzeit", fmt_time(r.pierce_time)),
-            ("Taktzeit", fmt_time(r.takt_time)),
-            ("Nachbearbeitung", fmt_time(r.post_time)),
-            ("", ""),
-            ("Preis Schneiden", f"{fmt(r.price_cut)} €"),
-            ("Preis Taktzeit", f"{fmt(r.price_takt)} €"),
+            ("Ein- und Auslegen", fmt_time(r.takt_time)),
+            ("Nachbearbeitung", post),
+            ("Preis Laser", f"{fmt(r.price_cut)} €"),
+            ("Preis Ein-/Auslegen", f"{fmt(r.price_takt)} €"),
             ("Preis Nachbearbeitung", f"{fmt(r.price_post)} €"),
             ("VK Material", f"{fmt(r.vk_material)} €"),
             ("Gas", f"{fmt(r.gas)} €"),
             ("GESAMT pro Platte", f"{fmt(r.total_plate)} €"),
             ("Preis pro Stück", f"{fmt(r.price_piece, 4)} €"),
         ]
-        if r.plates:
-            rows += [("", ""),
-                     ("Auftrag: benötigte Platten", f"{r.plates} (letzte zu {fmt(r.last_plate_use * 100, 0)} % genutzt)"),
-                     ("Auftrag: Gesamtpreis", f"{fmt(r.job_total)} €"),
-                     ("Auftrag: Preis pro Stück", f"{fmt(r.job_piece, 4)} €")]
         if len(r.groups) > 1:
-            rows.append(("", ""))
             for g in r.groups:
-                rows.append((f"  davon {g.name}", f"{fmt(g.length_plate, 1)} mm · {fmt(g.cut_time, 1)} s · {g.pierces_plate:g} Einst."))
+                rows.append((f"  davon {g.name}", f"{fmt(g.length_plate, 0)} mm · {fmt(g.cut_time, 0)} s"))
         self.res_table.setRowCount(len(rows))
         for i, (a, b) in enumerate(rows):
-            ia, ib = QTableWidgetItem(a), QTableWidgetItem(b)
-            ib.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            if a.startswith("GESAMT") or a.startswith("Preis pro Stück") or a.startswith("Auftrag: Gesamt"):
-                fnt = ia.font()
-                fnt.setBold(True)
-                ia.setFont(fnt)
-                ib.setFont(fnt)
-            self.res_table.setItem(i, 0, ia)
-            self.res_table.setItem(i, 1, ib)
+            self.res_table.setItem(i, 0, ro_item(a))
+            it = ro_item(b, True)
+            it.setToolTip(b)
+            self.res_table.setItem(i, 1, it)
         self.res_table.resizeRowsToContents()
-        h = sum(self.res_table.rowHeight(i) for i in range(len(rows))) + 4
-        self.res_table.setFixedHeight(h)
-        self.problems.setText("<br>".join("⚠ " + p for p in r.problems))
+        self.res_table.setFixedHeight(sum(self.res_table.rowHeight(i) for i in range(len(rows))) + 4)
 
-    # ------------------------------------------------------------ Speichern
+    # ---------------------------------------------------------------- Speichern
     def state(self) -> dict:
         return dict(
             header=dict(customer=self.h_customer.text(), drawing=self.h_drawing.text(),
@@ -913,33 +1031,136 @@ class CalcPanel(QWidget):
             man_len=self.man_len.value(), man_pierces=self.man_pierces.value(),
             ek=self.ek.value(), factor=self.factor.value(), qty=self.qty.value(),
             full=self.full.isChecked(), fixed=self.fixed.value(),
-            takt_piece=self.takt_piece.value(), takt_plate=self.takt_plate.value(),
-            post_piece=self.post_piece.value(), r_cut=self.r_cut.value(),
+            takt=self.takt.value(), post_piece=self.post_piece.value(),
+            post_parallel=self.post_par.isChecked(), r_cut=self.r_cut.value(),
             r_takt=self.r_takt.value(), r_post=self.r_post.value(),
-            rounding=self.rounding.currentData())
+            rounding=self.rounding.currentData(),
+            plate=dict(name=self.plate_name(), margin=self.margin.value(), gap=self.gap.value(),
+                       rot=self.rot.isChecked(), stag=self.stag.isChecked(), parts=self.parts.value(),
+                       auto=self.auto.isChecked(), ppp=self.ppp.value()))
 
     def apply_state(self, s: dict):
         h = s.get("header", {})
-        self.h_customer.setText(h.get("customer", ""))
-        self.h_drawing.setText(h.get("drawing", ""))
-        self.h_custfile.setText(h.get("custfile", ""))
-        self.h_supplier.setText(h.get("supplier", ""))
-        self.h_notes.setText(h.get("notes", ""))
+        for key, w in (("customer", self.h_customer), ("drawing", self.h_drawing),
+                       ("custfile", self.h_custfile), ("supplier", self.h_supplier),
+                       ("notes", self.h_notes)):
+            w.setText(h.get(key, ""))
         if s.get("param_id"):
             self.select_param(s["param_id"])
+        pl = s.get("plate", {})
         self._busy = True
         for key, w in (("speed", self.speed), ("gas_rate", self.gas_rate), ("pierce", self.pierce),
                        ("man_len", self.man_len), ("man_pierces", self.man_pierces), ("ek", self.ek),
-                       ("factor", self.factor), ("fixed", self.fixed),
-                       ("takt_piece", self.takt_piece), ("takt_plate", self.takt_plate),
+                       ("factor", self.factor), ("fixed", self.fixed), ("takt", self.takt),
                        ("post_piece", self.post_piece), ("r_cut", self.r_cut),
                        ("r_takt", self.r_takt), ("r_post", self.r_post)):
             if key in s:
                 w.setValue(s[key])
+        self.post_par.setChecked(bool(s.get("post_parallel", self.settings.post_parallel)))
         self.qty.setValue(int(s.get("qty", 0)))
         self.full.setChecked(bool(s.get("full", False)))
         i = self.rounding.findData(s.get("rounding", "excel"))
         self.rounding.setCurrentIndex(max(i, 0))
+        i = self.plate.findData(pl.get("name", ""))
+        if i >= 0:
+            self.plate.setCurrentIndex(i)
+        self.margin.setValue(pl.get("margin", self.margin.value()))
+        self.gap.setValue(pl.get("gap", self.gap.value()))
+        self.rot.setChecked(pl.get("rot", True))
+        self.stag.setChecked(pl.get("stag", True))
+        self.parts.setValue(pl.get("parts", 1))
+        auto = pl.get("auto", self.project is not None) and self.project is not None
+        self.auto.setChecked(auto)
+        self.ppp.setEnabled(not auto)
+        if not auto:
+            self.ppp.setValue(pl.get("ppp", 1))
         self._busy = False
-        self._speed_note()
-        self.changed.emit()
+        self._notes()
+        self.nestChanged.emit()
+
+
+# =====================================================================  Ergebnisleiste
+class ResultBar(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("result")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(2)
+        t = QLabel("Preis pro Stück")
+        t.setObjectName("resMuted")
+        self.piece = QLabel("–")
+        self.piece.setObjectName("resBig")
+        self.plate = QLabel("")
+        self.plate.setObjectName("resMid")
+        self.sub = QLabel("")
+        self.sub.setObjectName("resMuted")
+        self.sub.setWordWrap(True)
+        for w in (t, self.piece, self.plate, self.sub):
+            w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            lay.addWidget(w)
+
+    def set_result(self, r: CalcResult, ppp: int, qty: int):
+        if r.problems and not r.total_plate:
+            self.piece.setText("–")
+            self.plate.setText("")
+            self.sub.setText("⚠ " + r.problems[0])
+            return
+        self.piece.setText(f"{fmt(r.price_piece, 2)} €")
+        self.piece.setToolTip(f"genau: {fmt(r.price_piece, 4)} €")
+        self.plate.setText(f"{fmt(r.total_plate)} € pro Platte · {ppp} Stück")
+        lines = []
+        if r.plates:
+            lines.append(f"Auftrag {qty} Stück: <b>{fmt(r.job_total)} €</b> ({r.plates} Platten)")
+        if r.problems:
+            lines.append("⚠ " + r.problems[0])
+        self.sub.setText("<br>".join(lines))
+        self.sub.setVisible(bool(lines))
+
+
+# =====================================================================  Seitenleiste
+class SidePanel(QWidget):
+    pageChanged = Signal(int)
+
+    def __init__(self, settings: Settings):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        seg = QHBoxLayout()
+        seg.setContentsMargins(10, 10, 10, 0)
+        seg.setSpacing(4)
+        self.b_measure = QPushButton("Messen")
+        self.b_calc = QPushButton("Kalkulation")
+        self.group = QButtonGroup(self)
+        for i, b in enumerate((self.b_measure, self.b_calc)):
+            b.setCheckable(True)
+            b.setObjectName("segment")
+            b.setMinimumHeight(32)
+            self.group.addButton(b, i)
+            seg.addWidget(b)
+        self.b_measure.setChecked(True)
+        lay.addLayout(seg)
+        self.measure = MeasurePanel()
+        self.calc = CalcPanel(settings)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(scroll(self.measure))
+        self.stack.addWidget(scroll(self.calc))
+        lay.addWidget(self.stack, 1)
+        self.result = ResultBar()
+        self.result_wrap = QWidget()
+        wrap = QHBoxLayout(self.result_wrap)
+        wrap.setContentsMargins(10, 6, 10, 10)
+        wrap.addWidget(self.result)
+        lay.addWidget(self.result_wrap)
+        self.result_wrap.setVisible(False)
+        self.group.idClicked.connect(self.set_page)
+
+    def set_page(self, i: int):
+        self.group.button(i).setChecked(True)
+        self.stack.setCurrentIndex(i)
+        self.result_wrap.setVisible(i == 1)
+        self.pageChanged.emit(i)
+
+    def page(self) -> int:
+        return self.stack.currentIndex()
