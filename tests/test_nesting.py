@@ -22,9 +22,11 @@ def test_ronde_d25_staggered_beats_grid():
 
 
 def test_rectangles_use_rotation():
-    # 70 x 30 auf 100 x 220 ohne Rand/Abstand: 0° -> 1*7=7, 90° -> 3*3=9
-    r = nest(box(0, 0, 70, 30), 100, 220, margin=0, gap=0)
+    # 70 x 30 auf 100 x 220 ohne Rand/Abstand: 0° -> 1*7=7, 90° -> 3*3=9,
+    # gemischt: 7 liegend + 3 stehend daneben = 10
+    r = nest(box(0, 0, 70, 30), 100, 220, margin=0, gap=0, fill_rest=False)
     assert r.count == 9 and r.rotation == 90
+    assert nest(box(0, 0, 70, 30), 100, 220, margin=0, gap=0).count == 10
 
 
 def test_positions_do_not_overlap():
@@ -91,3 +93,40 @@ def test_gap_options_lists_changes_only():
     opts = gap_options([box(0, 0, 98, 98)], 1000, 500, 0, [5.0, 4.5, 4.0, 3.0, 2.5, 2.0])
     assert opts[0] == (5.0, 36) and (2.5, 45) in opts
     assert all(a[1] != b[1] for a, b in zip(opts, opts[1:]))
+
+
+def test_mixed_blocks_beat_single_orientation():
+    # 83,7 × 63,8 auf 500 × 500: ein Muster 35, 4 Spalten liegend + 2 Spalten stehend 38
+    part = box(0, 0, 83.687, 63.807)
+    assert nest(part, 500, 500, 5, 5, fill_rest=False).count == 35
+    r = nest(part, 500, 500, 5, 5)
+    assert r.pieces >= 38
+    _check_layout(r, 490, 490, 5)
+
+
+def test_triangles_are_paired():
+    from shapely.geometry import Polygon
+    tri = Polygon([(0, 0), (60, 0), (0, 40)])
+    single = nest(tri, 500, 300, 5, 5, fill_rest=False).count
+    r = nest(tri, 500, 300, 5, 5)
+    assert r.pieces > single * 1.4
+    _check_layout(r, 490, 290, 5)
+
+
+def _check_layout(r, W, H, gap):
+    placed = []
+    for shape, pos in [(r.shape, r.positions)] + list(r.extra):
+        placed += [affinity.translate(shape, x, y) for x, y in pos]
+    geoms = []
+    for g in placed:
+        geoms += list(getattr(g, "geoms", [g]))
+    assert len(placed) == r.count
+    for g in geoms:
+        minx, miny, maxx, maxy = g.bounds
+        assert minx >= -1e-6 and miny >= -1e-6 and maxx <= W + 1e-6 and maxy <= H + 1e-6
+    from shapely.strtree import STRtree
+    tree = STRtree(geoms)
+    for i, g in enumerate(geoms):
+        for j in tree.query(g.buffer(gap * 0.99)):
+            if j > i:
+                assert g.distance(geoms[j]) >= gap - 1e-4

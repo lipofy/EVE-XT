@@ -78,9 +78,13 @@ Rechts oben auf **Kalkulation** umschalten:
 - Seltene Einstellungen (Stundensätze, Schnittbereiche, Rand & Abstände, Kopfdaten, Rechenweg) sind
   aufklappbar darunter.
 
-**Logo:** Eine Datei `logo.png` in den Datenordner `Schneiden-Kalkulation-Daten` legen – sie erscheint oben
+**Logo:** Über „Darstellung → Logo wählen …“ ein Bild auswählen (oder `logo.png` in den Datenordner `Schneiden-Kalkulation-Daten` legen) – es erscheint oben
 links und im PDF-Kalkulationsblatt (ein weißes Logo wird im hellen Modus und im PDF dunkel eingefärbt).
 Das Logo liegt nur lokal und gehört nicht ins Repository.
+
+**Schachtelung (ab 0.5.0):** Die Platte wird rekursiv in Blöcke geteilt; jeder Block bekommt das beste Muster
+(gedreht, versetzt, gemischt). Unregelmäßige Teile (Dreiecke, L-Formen …) werden zusätzlich als Paare
+(ein Teil um 180° gedreht) ineinander geschoben, wenn das mehr Teile ergibt.
 
 **Darstellung:** Hell, Dunkel oder wie Windows – oben rechts unter *Darstellung*.
 

@@ -38,6 +38,7 @@ class NestResult:
     usable: Tuple[float, float] = (0.0, 0.0)
     utilization: float = 0.0               # Flächennutzung der Platte (0..1)
     per_unit: int = 1                      # Teile je angeordneter Einheit (Satz verschiedener Teile)
+    unit_name: str = "Sätze"               # Bezeichnung der Einheit („Sätze“, „Paare“)
     # zusätzlich in Reststreifen gelegte Teile: (Umriss, Positionen)
     extra: List[Tuple[BaseGeometry, List[Tuple[float, float]]]] = field(default_factory=list)
 
@@ -54,10 +55,10 @@ class NestResult:
             return "Teil passt nicht auf die Platte"
         rot = f", gedreht {round(self.rotation, 1):g}°" if self.rotation else ""
         if self.extra_count:
-            rot += f", davon {self.extra_count} im Reststreifen"
+            rot += f", davon {self.extra_count} in anderer Lage/Muster"
         use = f"{self.utilization * 100:.1f}".replace(".", ",")
         if self.per_unit > 1:
-            return (f"{self.count} Sätze × {self.per_unit} Teile = {self.pieces} Stück – "
+            return (f"{self.count} {self.unit_name} × {self.per_unit} Teile = {self.pieces} Stück – "
                     f"{self.strategy}{rot}, Flächennutzung {use} %")
         return f"{self.count} Stück – {self.strategy}{rot}, Flächennutzung {use} %"
 
@@ -166,77 +167,261 @@ def _rotations(outline: BaseGeometry, rotations: Tuple[float, ...]) -> List[floa
     return out
 
 
+@dataclass
+class _Pattern:
+    """Ein gleichförmiges Muster: eine Lage des Teils, Reihen (oder Spalten) mit Abstand/Versatz."""
+    name: str
+    rot: float
+    transposed: bool        # True: Reihen laufen senkrecht (Spalten)
+    shape: BaseGeometry     # Teil in dieser Lage, linke untere Ecke auf (0,0), nicht gespiegelt
+    w: float                # Breite/Höhe in Reihenrichtung (nach evtl. Spiegelung)
+    h: float
+    dx: float
+    dy: float
+    frac: float
+
+    def size(self) -> Tuple[float, float]:
+        """Breite × Höhe auf der Platte."""
+        return (self.h, self.w) if self.transposed else (self.w, self.h)
+
+
+def _period(frac: float) -> int:
+    if not frac:
+        return 1
+    for q in range(1, 13):
+        if abs(q * frac - round(q * frac)) < 1e-7:
+            return q
+    return 0
+
+
+def _count(p: _Pattern, W: float, H: float) -> Tuple[int, float]:
+    """Stückzahl des Musters in einem Bereich W × H (rein rechnerisch) und beste Startphase."""
+    PW, PH = (H, W) if p.transposed else (W, H)
+    if p.w > PW + 1e-9 or p.h > PH + 1e-9:
+        return 0, 0.0
+    rows = int((PH - p.h) / p.dy + 1e-9) + 1
+    q = _period(p.frac)
+    if q == 0:
+        return len(_best_layout(p.w, p.h, PW, PH, p.dx, p.dy, p.frac)), 0.0
+    best, best_ph = 0, 0.0
+    phases = sorted({_row_start(0, -j * p.frac, 0.0) for j in range(q)}) if p.frac else [0.0]
+    for ph in phases:
+        n = 0
+        for r in range(min(q, rows)):
+            x0 = _row_start(r, p.frac, ph) * p.dx if p.frac else 0.0
+            per = int((PW - p.w - x0) / p.dx + 1e-9) + 1 if x0 + p.w <= PW + 1e-9 else 0
+            n += per * ((rows - 1 - r) // q + 1)
+        if n > best:
+            best, best_ph = n, ph
+    return best, best_ph
+
+
+def _positions(p: _Pattern, W: float, H: float, phase: float) -> List[Tuple[float, float]]:
+    PW, PH = (H, W) if p.transposed else (W, H)
+    pos = _layout(p.w, p.h, PW, PH, p.dx, p.dy, p.frac, phase)
+    return [(y, x) for x, y in pos] if p.transposed else pos
+
+
+_PATTERN_CACHE: dict = {}
+
+
+def _patterns(outline: BaseGeometry, gap: float, rotations, offsets) -> List[_Pattern]:
+    key = (outline.wkb, round(gap, 6), tuple(rotations), tuple(round(f, 9) for f in offsets))
+    if key in _PATTERN_CACHE:
+        return _PATTERN_CACHE[key]
+    out: List[_Pattern] = []
+    for rot in _rotations(outline, rotations):
+        base = _normalize(outline, rot)
+        for transposed in (False, True):
+            shape = _transpose(base) if transposed else base
+            _, _, w, h = shape.bounds
+            qs = 16
+            # Puffer leicht vergrößert, damit das Polygon den Rundungsbogen umschließt
+            sb = (shape.buffer(gap / 2.0 / math.cos(math.pi / (4 * qs)), join_style="round",
+                               quad_segs=qs) if gap > 0 else shape)
+            dx, dy_grid = w + gap, h + gap
+            suffix = " (Spalten)" if transposed else ""
+            if not transposed or True:
+                out.append(_Pattern("Raster", rot, transposed, base, w, h, dx, dy_grid, 0.0))
+            for f in offsets:
+                dy = _min_shift(sb, dx, dx * f, dy_grid)
+                if dy < dy_grid - 1e-6:
+                    out.append(_Pattern(f"Versatz {f * 100:.0f} %{suffix}", rot, transposed, base,
+                                        w, h, dx, dy, f))
+    if len(_PATTERN_CACHE) > 64:
+        _PATTERN_CACHE.clear()
+    _PATTERN_CACHE[key] = out
+    return out
+
+
+class _Solver:
+    """Platte rekursiv in Blöcke teilen (Guillotine-Schnitte). Jeder Block bekommt das beste
+    gleichförmige Muster – so entstehen z.B. 4 Spalten liegend + 2 Spalten stehend."""
+
+    def __init__(self, pats: List[_Pattern], gap: float, depth: int):
+        self.pats = pats
+        self.gap = gap
+        self.depth = depth
+        self.memo: dict = {}
+        dims = set()
+        for p in pats:
+            dims.update(p.size())
+        self.dims = sorted(dims)
+        self.maxdim = max(self.dims) if self.dims else 0.0
+
+    def single(self, W, H):
+        key = ("s", round(W, 4), round(H, 4))
+        if key not in self.memo:
+            best = (0, None, 0.0)
+            for p in self.pats:
+                n, ph = _count(p, W, H)
+                if n > best[0]:
+                    best = (n, p, ph)
+            self.memo[key] = best
+        return self.memo[key]
+
+    def cuts(self, L):
+        """Sinnvolle Schnittstellen entlang einer Kante der Länge L: Vielfache der Teilemaße,
+        so dass der Rest höchstens etwa drei Teile breit ist."""
+        g = self.gap
+        out = set()
+        for d in self.dims:
+            k_max = int((L + g) / (d + g) + 1e-9)
+            for k in range(1, k_max + 1):
+                a = k * (d + g) - g
+                rest = L - a - g
+                if 0 < rest and rest <= 3 * (self.maxdim + g) and rest >= min(self.dims) - 1e-9:
+                    out.add(round(a, 6))
+                    out.add(round(rest, 6))          # auch die andere Seite als „Muster-Block“
+        return sorted(a for a in out if 0 < a < L)
+
+    def solve(self, W, H, depth):
+        key = ("r", round(W, 4), round(H, 4), depth)
+        if key in self.memo:
+            return self.memo[key]
+        n, p, ph = self.single(W, H)
+        best = (n, ("pat", p, ph, W, H))
+        if depth > 0 and n > 0 or depth > 0 and p is None:
+            g = self.gap
+            for a in self.cuts(W):            # senkrechter Schnitt: links | rechts
+                l = self.solve(a, H, depth - 1)
+                r = self.solve(W - a - g, H, depth - 1)
+                if l[0] + r[0] > best[0]:
+                    best = (l[0] + r[0], ("v", a, l[1], r[1]))
+            for a in self.cuts(H):            # waagerechter Schnitt: unten / oben
+                u = self.solve(W, a, depth - 1)
+                o = self.solve(W, H - a - g, depth - 1)
+                if u[0] + o[0] > best[0]:
+                    best = (u[0] + o[0], ("h", a, u[1], o[1]))
+        self.memo[key] = best
+        return best
+
+    def place(self, plan, x0=0.0, y0=0.0, out=None):
+        """Plan → Liste (Muster, Positionen)."""
+        out = [] if out is None else out
+        kind = plan[0]
+        if kind == "pat":
+            _, p, ph, W, H = plan
+            if p is not None:
+                pos = _positions(p, W, H, ph)
+                if pos:
+                    out.append((p, [(x0 + x, y0 + y) for x, y in pos]))
+        elif kind == "v":
+            _, a, l, r = plan
+            self.place(l, x0, y0, out)
+            self.place(r, x0 + a + self.gap, y0, out)
+        else:
+            _, a, u, o = plan
+            self.place(u, x0, y0, out)
+            self.place(o, x0, y0 + a + self.gap, out)
+        return out
+
+
 def nest(outline: BaseGeometry, plate_w: float, plate_h: float,
          margin: float = 5.0, gap: float = 5.0,
          rotations: Tuple[float, ...] = (0.0, 90.0),
          offsets: Tuple[float, ...] = (0.5, 0.25, 1 / 3, 2 / 3, 0.75),
-         fill_rest: bool = True) -> NestResult:
+         fill_rest: bool = True, depth: int = 2, pairs: bool = True) -> NestResult:
+    """Teile auf der Platte anordnen. fill_rest/depth: Platte in Blöcke mit unterschiedlicher
+    Lage/Muster teilen (depth = Anzahl verschachtelter Schnitte, 0 = ein Muster)."""
     W = plate_w - 2 * margin
     H = plate_h - 2 * margin
     best = NestResult(0, "–", 0.0, 0, 0, 0, usable=(max(W, 0), max(H, 0)))
     if outline is None or outline.is_empty or W <= 0 or H <= 0:
         return best
-    part_area = outline.area
+    pats = _patterns(outline, gap, rotations, offsets)
+    solver = _Solver(pats, gap, depth if fill_rest else 0)
+    n, plan = solver.solve(W, H, depth if fill_rest else 0)
+    if not n:
+        return best
+    groups = solver.place(plan)
+    groups.sort(key=lambda g: -len(g[1]))
+    main, pos = groups[0]
+    res = NestResult(n, main.name, main.rot, main.dx, main.dy, main.dx * main.frac, pos,
+                     main.shape, (W, H))
+    res.extra = [(p.shape, ps) for p, ps in groups[1:]]
+    if len(groups) > 1:
+        res.strategy = f"{main.name}, {len(groups)} Blöcke"
+    res.utilization = n * outline.area / (plate_w * plate_h)
+    if fill_rest and pairs:
+        pair = _pair(outline, gap)
+        if pair is not None:
+            rp = nest(pair, plate_w, plate_h, margin, gap, rotations, offsets, fill_rest, depth,
+                      pairs=False)
+            if rp.count * 2 > res.count:
+                rp.per_unit, rp.unit_name = 2, "Paare"
+                rp.strategy += ", Paare (ein Teil um 180° gedreht)"
+                return rp
+    return res
 
-    for rot in _rotations(outline, rotations):
-        base = _normalize(outline, rot)
-        # Reihen waagerecht (normal) und senkrecht (gespiegelt an der Diagonale)
-        for transposed in (False, True):
-            shape = _transpose(base) if transposed else base
-            PW, PH = (H, W) if transposed else (W, H)
-            minx, miny, maxx, maxy = shape.bounds
-            w, h = maxx - minx, maxy - miny
-            # Puffer leicht vergrößert, damit das Polygon den Rundungsbogen umschließt
-            # (garantiert Mindestabstand >= gap)
-            qs = 16
-            sb = (shape.buffer(gap / 2.0 / math.cos(math.pi / (4 * qs)), join_style="round",
-                               quad_segs=qs) if gap > 0 else shape)
-            dx = w + gap
-            dy_grid = h + gap
-            candidates = [("Raster", dy_grid, 0.0)]
-            for f in offsets:
-                dy = _min_shift(sb, dx, dx * f, dy_grid)
-                if dy < dy_grid - 1e-6:
-                    candidates.append((f"Versatz {f * 100:.0f} %", dy, f))
-            for name, py, f in candidates:
-                pos = _best_layout(w, h, PW, PH, dx, py, f)
-                if len(pos) > best.count:
-                    if transposed:
-                        best = NestResult(len(pos), name + " (Spalten)", rot, py, dx, dx * f,
-                                          [(y, x) for x, y in pos], base, (W, H))
-                    else:
-                        best = NestResult(len(pos), name, rot, dx, py, dx * f, pos, base, (W, H))
-    if best.count and fill_rest:
-        n, extra = _fill_rest(best, outline, W, H, gap, rotations, offsets)
-        if n:
-            best.extra = extra
-            best.count += n
-    if best.count:
-        best.utilization = best.count * part_area / (plate_w * plate_h)
+
+def _pair(g: BaseGeometry, gap: float) -> Optional[BaseGeometry]:
+    """Zwei Teile, eines um 180° gedreht, so eng ineinander geschoben, dass das umschließende
+    Rechteck möglichst klein ist (Dreiecke, Trapeze, L-Formen …). None, wenn das Teil
+    punktsymmetrisch ist (dann bringt das nichts)."""
+    from shapely.ops import unary_union
+    a = _normalize(g, 0.0)
+    b = _normalize(affinity.rotate(a, 180, origin=(0, 0)), 0.0)
+    if a.symmetric_difference(b).area < 1e-3 * a.area:
+        return None
+    _, _, w, h = a.bounds
+    need = gap - 1e-6 if gap > 0 else 0.0
+
+    def ok(dx, dy):
+        m = affinity.translate(b, dx, dy)
+        return (a.distance(m) >= need) if gap > 0 else not _collides(a, m)
+
+    best, best_area = None, None
+    for side in ("x", "y"):
+        for k in range(-4, 5):
+            # b rechts (bzw. oben) neben a, quer dazu um k/8 der Kante verschoben,
+            # dann so weit heranschieben wie möglich
+            if side == "x":
+                off = k / 8 * h
+                hi, lo = w + gap + 1e-6, 0.0
+                if not ok(hi, off):
+                    continue
+                for _ in range(30):
+                    mid = (lo + hi) / 2
+                    lo, hi = (lo, mid) if ok(mid, off) else (mid, hi)
+                m = affinity.translate(b, hi, off)
+            else:
+                off = k / 8 * w
+                hi, lo = h + gap + 1e-6, 0.0
+                if not ok(off, hi):
+                    continue
+                for _ in range(30):
+                    mid = (lo + hi) / 2
+                    lo, hi = (lo, mid) if ok(off, mid) else (mid, hi)
+                m = affinity.translate(b, off, hi)
+            u = unary_union([a, m])
+            x0, y0, x1, y1 = u.bounds
+            area = (x1 - x0) * (y1 - y0)
+            if best_area is None or area < best_area - 1e-9:
+                best, best_area = u, area
+    if best is None or best_area >= 2 * (w + gap) * (h + gap) * 0.98:
+        return None                                   # Paar bringt keinen Platzgewinn
     return best
-
-
-def _fill_rest(best: NestResult, outline, W, H, gap, rotations, offsets):
-    """Freie Streifen rechts und oben (neben dem Muster) mit weiteren Teilen füllen –
-    auch in anderer Drehung. Zwei Aufteilungen werden verglichen."""
-    _, _, w, h = best.shape.bounds
-    usedx = max(x for x, _ in best.positions) + w
-    usedy = max(y for _, y in best.positions) + h
-    layouts = ([(usedx + gap, 0.0, W, H), (0.0, usedy + gap, usedx, H)],   # rechts ganz, oben Rest
-               [(0.0, usedy + gap, W, H), (usedx + gap, 0.0, W, usedy)])   # oben ganz, rechts Rest
-    best_n, best_extra = 0, []
-    for strips in layouts:
-        n, extra = 0, []
-        for x0, y0, x1, y1 in strips:
-            if x1 - x0 <= 1e-6 or y1 - y0 <= 1e-6:
-                continue
-            r = nest(outline, x1 - x0, y1 - y0, 0.0, gap, rotations, offsets, fill_rest=False)
-            if r.count:
-                extra.append((r.shape, [(x0 + x, y0 + y) for x, y in r.positions]))
-                n += r.count
-        if n > best_n:
-            best_n, best_extra = n, extra
-    return best_n, best_extra
 
 
 def _same_shape(a: BaseGeometry, b: BaseGeometry, tol: float = 0.005) -> bool:
@@ -318,7 +503,7 @@ def nest_parts(parts: List[BaseGeometry], plate_w: float, plate_h: float,
     if len(parts) == 1 or all(_same_shape(parts[0], g) for g in parts[1:]):
         return nest(parts[0], plate_w, plate_h, margin, gap, **kw)
     r = nest(_kit(parts, gap), plate_w, plate_h, margin, gap, **kw)
-    r.per_unit = len(parts)
+    r.per_unit *= len(parts)
     return r
 
 

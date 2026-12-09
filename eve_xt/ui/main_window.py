@@ -221,7 +221,7 @@ class MainWindow(QMainWindow):
         self.icon_actions = []
         self.logo = QLabel()                         # dezent oben links, aus dem Datenordner
         self.logo.setContentsMargins(6, 0, 12, 0)
-        self.logo.setToolTip("Logo: Datei „logo.png“ im Datenordner")
+        self.logo.setToolTip("Logo ändern: Darstellung → Logo wählen …")
         top.addWidget(self.logo)
 
         def act(bar, ico, text, slot, key=None, tip=None, checkable=False):
@@ -261,6 +261,10 @@ class MainWindow(QMainWindow):
             a.setChecked(self.settings.theme == key)
             self.theme_group.addAction(a)
             a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+        menu.addSeparator()
+        menu.addAction("Logo wählen …").triggered.connect(self.choose_logo)
+        self.logo_remove = menu.addAction("Logo entfernen")
+        self.logo_remove.triggered.connect(self.remove_logo)
         self.theme_btn.setMenu(menu)
         top.addWidget(self.theme_btn)
         act(top, "params", "Schneidparameter", self.edit_params)
@@ -318,9 +322,37 @@ class MainWindow(QMainWindow):
             pass
         theme.apply(QApplication.instance(), mode)
 
+    def choose_logo(self):
+        """PNG auswählen; wird als „logo.png“ in den Datenordner kopiert (bleibt lokal)."""
+        fn, _ = QFileDialog.getOpenFileName(self, "Logo wählen", "", "Bilder (*.png *.jpg *.jpeg *.bmp)")
+        if not fn:
+            return
+        from PySide6.QtGui import QImage
+        img = QImage(fn)
+        if img.isNull():
+            QMessageBox.warning(self, "Logo", "Die Datei konnte nicht als Bild gelesen werden.")
+            return
+        target = os.path.join(P.data_dir(), "logo.png")
+        if not img.save(target, "PNG"):
+            QMessageBox.warning(self, "Logo", f"Konnte nicht speichern:\n{target}")
+            return
+        self._theme_changed()
+
+    def remove_logo(self):
+        from .logo import logo_path
+        p = logo_path()
+        if p:
+            try:
+                os.remove(p)
+            except OSError as e:
+                QMessageBox.warning(self, "Logo", f"Konnte nicht entfernen:\n{e}")
+        self._theme_changed()
+
     def _theme_changed(self):
         pm = logo_pixmap(26, theme.c["window"], theme.c["text"])
         self.logo.setVisible(pm is not None)
+        if hasattr(self, "logo_remove"):
+            self.logo_remove.setEnabled(pm is not None)
         if pm is not None:
             self.logo.setPixmap(pm)
         col = theme.c["text"]
