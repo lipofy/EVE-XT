@@ -1,4 +1,4 @@
-# PyInstaller-Spezifikation:  pyinstaller --noconfirm EVE-XT.spec
+# PyInstaller-Spezifikation:  pyinstaller --noconfirm Schneiden-Kalkulation.spec
 from PyInstaller.utils.hooks import collect_data_files
 
 datas = [("eve_xt/resources", "eve_xt/resources")]
@@ -15,6 +15,6 @@ a = Analysis(
               "matplotlib", "numpy.tests", "pytest"],
 )
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="EVE-XT", console=False,
-          upx=False)
-coll = COLLECT(exe, a.binaries, a.datas, name="EVE-XT", upx=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Schneiden-Kalkulation", console=False,
+          upx=False, version="version_info.txt")
+coll = COLLECT(exe, a.binaries, a.datas, name="Schneiden-Kalkulation", upx=False)

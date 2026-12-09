@@ -1,5 +1,5 @@
 @echo off
-REM Startet EVE-XT aus dem Quellcode (Python 3.11+ muss installiert sein).
+REM Startet die Schneiden-Kalkulation aus dem Quellcode (Python 3.11+ muss installiert sein).
 cd /d "%~dp0"
 if not exist .venv (
   echo Erstinstallation ...

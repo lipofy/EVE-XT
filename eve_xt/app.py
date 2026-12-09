@@ -44,8 +44,8 @@ def main() -> int:
 
     QLocale.setDefault(QLocale(QLocale.German, QLocale.Germany))
     app = QApplication(sys.argv)
-    app.setApplicationName("EVE-XT Laserkalkulation")
-    app.setOrganizationName("EVE-XT")
+    app.setApplicationName("Schneiden-Kalkulation")
+    app.setOrganizationName("Schneiden-Kalkulation")
     app.setStyle("Fusion")
     from .ui.main_window import MainWindow
     w = MainWindow()

@@ -21,20 +21,20 @@ jobs:
         run: python -m pytest -q
       - name: EXE bauen
         run: |
-          python -m PyInstaller --noconfirm EVE-XT.spec
-          xcopy /E /I /Y beispiele dist\EVE-XT\beispiele
-          copy /Y README.md dist\EVE-XT\LIESMICH.md
+          python -m PyInstaller --noconfirm Schneiden-Kalkulation.spec
+          xcopy /E /I /Y beispiele dist\Schneiden-Kalkulation\beispiele
+          copy /Y README.md dist\Schneiden-Kalkulation\LIESMICH.md
         shell: cmd
       - name: Selbsttest der EXE
         run: |
-          start /wait "" dist\EVE-XT\EVE-XT.exe --selftest
+          start /wait "" dist\Schneiden-Kalkulation\Schneiden-Kalkulation.exe --selftest
           set RC=%ERRORLEVEL%
-          type dist\EVE-XT\selbsttest.log
-          del dist\EVE-XT\selbsttest.log
+          type dist\Schneiden-Kalkulation\selbsttest.log
+          del dist\Schneiden-Kalkulation\selbsttest.log
           exit /b %RC%
         shell: cmd
       - uses: actions/upload-artifact@v4
         with:
-          name: EVE-XT-Windows
-          path: dist/EVE-XT
+          name: Schneiden-Kalkulation-Windows
+          path: dist/Schneiden-Kalkulation
           retention-days: 30

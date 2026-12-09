@@ -1,9 +1,9 @@
 """Einstellungen und Schneidparameter.
 
-Speicherort (portabel): Ordner „EVE-XT-Daten“ neben dem Programm. So kann der
+Speicherort (portabel): Ordner „Schneiden-Kalkulation-Daten“ neben dem Programm. So kann der
 ganze Programmordner auf einen anderen Windows-Rechner kopiert werden und die
 Parameter sind dabei. Ist der Ordner nicht beschreibbar (z.B. unter
-C:\\Programme), wird %APPDATA%\\EVE-XT verwendet.
+C:\\Programme), wird %APPDATA%\\Schneiden-Kalkulation verwendet.
 
 Schneidparameter kommen aus zwei Quellen:
   1. Programmliste (im Programm anlegen/bearbeiten, gespeichert als JSON)
@@ -22,7 +22,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-APP_NAME = "EVE-XT"
+APP_NAME = "Schneiden-Kalkulation"
 
 
 # ---------------------------------------------------------------- Pfade
@@ -43,7 +43,14 @@ def resource_path(name: str) -> str:
 def data_dir() -> str:
     env = os.environ.get("EVE_XT_DATA")
     candidates = [env] if env else []
-    candidates.append(os.path.join(program_dir(), "EVE-XT-Daten"))
+    target = os.path.join(program_dir(), "Schneiden-Kalkulation-Daten")
+    old = os.path.join(program_dir(), "EVE-XT-Daten")   # früherer Name
+    if os.path.isdir(old) and not os.path.exists(target):
+        try:
+            os.rename(old, target)
+        except OSError:
+            target = old
+    candidates.append(target)
     appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     candidates.append(os.path.join(appdata, APP_NAME))
     for c in candidates:

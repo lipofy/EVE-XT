@@ -25,7 +25,7 @@ from .panels import CalcPanel, DrawingPanel, GroupsPanel, PlatePanel, _scroll
 from .report import export_pdf
 from .widgets import fmt
 
-PROJECT_FILTER = "EVE-XT Kalkulation (*.evx)"
+PROJECT_FILTER = "Schneiden-Kalkulation (*.skalk)"
 
 HELP = """<h3>Bedienung</h3>
 <ol>
@@ -55,7 +55,7 @@ class MainWindow(QMainWindow):
         self.project: Optional[Project] = None
         self.result = None
         self.project_file: Optional[str] = None
-        self.setWindowTitle(f"EVE-XT Laserkalkulation {__version__}")
+        self.setWindowTitle(f"Schneiden-Kalkulation {__version__}")
         self.resize(1500, 920)
 
         self.view = DrawingView()
@@ -123,7 +123,7 @@ class MainWindow(QMainWindow):
         self.ppanel.auto.setChecked(False)
         self.ppanel.ppp.setValue(54)
         self.recalc()
-        qs = QSettings("EVE-XT", "Laserkalkulation")
+        qs = QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation")
         if qs.value("state"):
             self.restoreState(qs.value("state"))
         if self.param_errors:
@@ -167,7 +167,7 @@ class MainWindow(QMainWindow):
             self.open_path(f)
 
     def _last_dir(self) -> str:
-        return QSettings("EVE-XT", "Laserkalkulation").value("last_dir", os.path.expanduser("~"))
+        return QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").value("last_dir", os.path.expanduser("~"))
 
     def open_path(self, path: str, project_state: Optional[dict] = None) -> bool:
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -185,7 +185,7 @@ class MainWindow(QMainWindow):
                 pass  # Vorschläge werden angezeigt, Übernahme durch den Nutzer
             self.project = p
             self.project_file = None if project_state is None else self.project_file
-            QSettings("EVE-XT", "Laserkalkulation").setValue("last_dir", os.path.dirname(path))
+            QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").setValue("last_dir", os.path.dirname(path))
             self.view.set_project(p)
             self.dpanel.set_project(p)
             self.gpanel.set_project(p)
@@ -194,7 +194,7 @@ class MainWindow(QMainWindow):
                 self.ppanel.auto.setChecked(True)
                 if not self.cpanel.h_custfile.text():
                     self.cpanel.h_custfile.setText(os.path.basename(path))
-            self.setWindowTitle(f"{os.path.basename(path)} – EVE-XT Laserkalkulation")
+            self.setWindowTitle(f"{os.path.basename(path)} – Schneiden-Kalkulation")
             self._run_nest()
             self.tabs.setCurrentIndex(0)
             self.status.setText(f"Geladen: {path}")
@@ -414,8 +414,8 @@ class MainWindow(QMainWindow):
         )
 
     def save_project(self):
-        start = self.project_file or (os.path.splitext(self.project.drawing.path)[0] + ".evx"
-                                      if self.project else os.path.join(self._last_dir(), "Kalkulation.evx"))
+        start = self.project_file or (os.path.splitext(self.project.drawing.path)[0] + ".skalk"
+                                      if self.project else os.path.join(self._last_dir(), "Kalkulation.skalk"))
         f, _ = QFileDialog.getSaveFileName(self, "Kalkulation speichern", start, PROJECT_FILTER)
         if not f:
             return
@@ -506,5 +506,5 @@ class MainWindow(QMainWindow):
         self.status.setText(f"PDF gespeichert: {f}")
 
     def closeEvent(self, e):
-        QSettings("EVE-XT", "Laserkalkulation").setValue("state", self.saveState())
+        QSettings("Schneiden-Kalkulation", "Schneiden-Kalkulation").setValue("state", self.saveState())
         super().closeEvent(e)

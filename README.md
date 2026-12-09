@@ -1,4 +1,4 @@
-# EVE-XT – Laserschneid-Kalkulation
+# Schneiden-Kalkulation – Laserschneiden
 
 Desktop-Programm für Windows. Es berechnet Kosten und Zeiten fürs Laserschneiden wie die bisherige
 Excel-Kalkulation und misst Schnittlängen direkt aus Vektordateien (DXF, PDF, AI, EPS).
@@ -6,14 +6,18 @@ Excel-Kalkulation und misst Schnittlängen direkt aus Vektordateien (DXF, PDF, A
 ## Installation (Windows)
 
 **Variante A – fertige EXE (empfohlen):**
-GitHub → *Actions* → *Windows-Build* → neuester Lauf → Artefakt **EVE-XT-Windows** herunterladen und
-entpacken. Darin `EVE-XT.exe` starten. Der ganze Ordner lässt sich auf andere Rechner kopieren; Einstellungen
-und Schneidparameter liegen im Unterordner `EVE-XT-Daten`.
+GitHub → *Actions* → *Windows-Build* → neuester Lauf → Artefakt **Schneiden-Kalkulation-Windows** herunterladen und
+entpacken. Darin `Schneiden-Kalkulation.exe` starten. Der ganze Ordner lässt sich auf andere Rechner
+kopieren; Einstellungen und Schneidparameter liegen im Unterordner `Schneiden-Kalkulation-Daten`.
+
+> **Windows-Warnung „Der Computer wurde durch Windows geschützt“:** erscheint, weil die EXE nicht
+> digital signiert ist. *Weitere Informationen* → *Trotzdem ausführen*. Dauerhaft vermeiden: vor dem
+> Entpacken Rechtsklick auf die ZIP → *Eigenschaften* → Haken bei *Zulassen* → OK.
 
 **Variante B – aus dem Quellcode:** Python 3.11+ installieren, dann `start.bat` doppelklicken
 (beim ersten Start werden die Abhängigkeiten installiert).
 
-Eine eigene EXE baut `build_windows.bat` (Ergebnis in `dist\EVE-XT`).
+Eine eigene EXE baut `build_windows.bat` (Ergebnis in `dist\Schneiden-Kalkulation`).
 
 **EPS-Dateien** brauchen zusätzlich das kostenlose [Ghostscript](https://ghostscript.com/releases/gsdnld.html);
 es wird nach der Installation automatisch gefunden.
@@ -32,14 +36,14 @@ es wird nach der Installation automatisch gefunden.
    - Plattenformat wählen → *Stück pro Platte* wird berechnet (Raster oder versetzte Reihen).
    - Material und Stärke wählen → Vorschub, Gas und Druck kommen aus der Parameterliste.
    - EK, Faktor und Zeiten eintragen → Preis pro Platte und pro Stück.
-   - Strg+P erzeugt das PDF-Kalkulationsblatt, Strg+S speichert die Kalkulation (`.evx`).
+   - Strg+P erzeugt das PDF-Kalkulationsblatt, Strg+S speichert die Kalkulation (`.skalk`).
 
 Ansicht: Mausrad = Zoom, mittlere Maustaste ziehen = verschieben, Taste F = alles zeigen.
 
 ## Schneidparameter
 
 - **Im Programm:** *Schneidparameter* → anlegen, bearbeiten, löschen.
-- **Per Excel:** Eine Datei `Schneidparameter.xlsx` (oder `.xls`) neben die EXE oder in `EVE-XT-Daten`
+- **Per Excel:** Eine Datei `Schneidparameter.xlsx` (oder `.xls`) neben die EXE oder in `Schneiden-Kalkulation-Daten`
   legen; sie wird beim Start gelesen. Spalten: Material, Materialstärke, mm/min (Vorschub), Schneidgas,
   Druck, Kommentare, optional Einstechzeit [s]. Eine Vorlage erzeugt *Schneidparameter → Als Excel
   exportieren*.

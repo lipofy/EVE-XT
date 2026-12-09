@@ -1,2 +1,2 @@
-"""EVE-XT – Laserschneid-Kalkulation mit Vektor-Import."""
-__version__ = "0.1.0"
+"""Schneiden-Kalkulation – Laserschneid-Kalkulation mit Vektor-Import."""
+__version__ = "0.1.1"
