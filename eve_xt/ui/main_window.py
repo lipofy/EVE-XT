@@ -24,6 +24,7 @@ from ..core.scale import scale_label
 from .canvas import DELETE, PAN, SELECT, CanvasArea, DrawingView
 from .dialogs import CalibrateDialog, ParamsDialog, SettingsDialog
 from .icons import icon
+from .logo import logo_pixmap
 from .panels import SidePanel
 from .report import export_pdf
 from .theme import theme
@@ -218,6 +219,10 @@ class MainWindow(QMainWindow):
         top.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(Qt.TopToolBarArea, top)
         self.icon_actions = []
+        self.logo = QLabel()                         # dezent oben links, aus dem Datenordner
+        self.logo.setContentsMargins(6, 0, 12, 0)
+        self.logo.setToolTip("Logo: Datei „logo.png“ im Datenordner")
+        top.addWidget(self.logo)
 
         def act(bar, ico, text, slot, key=None, tip=None, checkable=False):
             a = QAction(text, self)
@@ -314,6 +319,10 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), mode)
 
     def _theme_changed(self):
+        pm = logo_pixmap(26, theme.c["window"], theme.c["text"])
+        self.logo.setVisible(pm is not None)
+        if pm is not None:
+            self.logo.setPixmap(pm)
         col = theme.c["text"]
         for a, ico in self.icon_actions:
             a.setIcon(icon(ico, col))

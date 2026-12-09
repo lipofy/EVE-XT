@@ -78,6 +78,10 @@ Rechts oben auf **Kalkulation** umschalten:
 - Seltene Einstellungen (Stundensätze, Schnittbereiche, Rand & Abstände, Kopfdaten, Rechenweg) sind
   aufklappbar darunter.
 
+**Logo:** Eine Datei `logo.png` in den Datenordner `Schneiden-Kalkulation-Daten` legen – sie erscheint oben
+links und im PDF-Kalkulationsblatt (ein weißes Logo wird im hellen Modus und im PDF dunkel eingefärbt).
+Das Logo liegt nur lokal und gehört nicht ins Repository.
+
 **Darstellung:** Hell, Dunkel oder wie Windows – oben rechts unter *Darstellung*.
 
 ## Schneidparameter

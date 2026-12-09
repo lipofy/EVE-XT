@@ -75,8 +75,21 @@ def export_pdf(path: str, *, header: dict, info: dict, result: CalcResult, ppp: 
                    for k, v in header.items() if v not in ("", None))
     warn = "".join(f"<li>{e(w)}</li>" for w in warnings)
     img = _img_data_uri(view)
+    logo = ""
+    try:
+        from .logo import logo_pixmap
+        pm = logo_pixmap(120, "#ffffff", "#1f2328")       # Blatt ist weiß: helles Logo dunkel
+        if pm is not None:
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            pm.toImage().save(buf, "PNG")
+            logo = "data:image/png;base64," + bytes(ba.toBase64()).decode()
+    except Exception:
+        logo = ""
     doc_html = f"""
     <html><body style='font-family:Arial; font-size:9pt'>
+    {f"<p style='margin:0'><img src='{logo}' height='34'></p>" if logo else ""}
     <h2 style='margin:0'>Kalkulation Laserschneiden</h2>
     <p style='color:#666'>Erstellt {datetime.datetime.now():%d.%m.%Y %H:%M} · Rundung: {e(info['rounding'])}</p>
     <table width='100%' cellspacing='0' cellpadding='3' border='0'>{head}</table>
