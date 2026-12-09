@@ -23,6 +23,9 @@ class Drawing:
     unit_name: str = "mm"            # Ursprungseinheit
     unit_known: bool = True          # False bei DXF $INSUNITS=0 oder PDF (Punkte)
     texts: List[str] = field(default_factory=list)
+    # Beschriftung als Text (nicht als Kurven): (Text, x, y Grundlinie links, Höhe, Winkel °)
+    # in Zeichnungseinheiten – wird nur angezeigt, nie geschnitten
+    labels: List[tuple] = field(default_factory=list)
     scale_hints: List[ScaleHint] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     # Bei PDF/AI/EPS ist der Maßstab grundsätzlich nicht maschinenlesbar.

@@ -65,9 +65,17 @@ def load_svg(path: str) -> Drawing:
         pass
     flip = lambda p: (p[0] * k, -p[1] * k)   # SVG: y nach unten -> nach oben drehen
     texts: List[str] = []
+    d_labels: list = []
     for el in svg.elements():
         if isinstance(el, S.Text):
             texts.append(el.text or "")
+            try:
+                if (el.text or "").strip():
+                    x, y = flip((el.x, el.y))
+                    size = float(el.font_size or 12) * k
+                    d_labels.append(((el.text or "").strip(), x, y, size * 0.72, 0.0))
+            except Exception:
+                pass
             continue
         if not isinstance(el, S.Shape):
             continue
@@ -112,6 +120,7 @@ def load_svg(path: str) -> Drawing:
             if s.linetype == "CONTINUOUS":
                 s.construction = False
     d.texts = texts
+    d.labels = d_labels
     d.scale_hints = detect_from_texts(texts)
     if not physical:
         d.warnings.append("SVG ohne Maßeinheit – Maßstab bitte prüfen/bestätigen oder kalibrieren.")

@@ -45,7 +45,8 @@ sind. DWG geht nicht – bitte im CAD als DXF exportieren.
    *Automatisch erkennen lassen*. Ein Rechteck, das genau einem Plattenformat entspricht, gilt automatisch
    als Materialkontur. **Jede freistehende Kontur ist ein eigenes Teil** (Außenkontur); was darin liegt,
    ist Innenkontur.
-6. **Beschriftung** (z.B. „12 mm“ als Kurven gezeichnet) erkennt das Programm und schneidet sie nicht.
+6. **Beschriftung** wird grau angezeigt und nie geschnitten – egal ob sie als Text (PDF, DXF, SVG) oder als
+   Kurven (z.B. „12 mm“ in DXF/EPS/SVG) in der Datei steht. Als Kurven gezeichnete Schrift erkennt das Programm.
    Erkannte Zeichen erscheinen hellgrau, bleiben anklickbar und lassen sich löschen oder per Rechtsklick
    *Doch schneiden*. Abschaltbar unter *Zeichnung, Layer & Hinweise*. Zeichen über 15 mm Höhe gelten als
    gewollte Schnittkontur.

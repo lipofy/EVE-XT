@@ -36,6 +36,7 @@ class _Ctx:
         self.f = factor
         self.segments: List[Segment] = []
         self.texts: List[str] = []
+        self.labels: list = []
         self.hints: List[ScaleHint] = []
         self.skipped: Counter = Counter()
         self.layer_cache = {}
@@ -133,7 +134,21 @@ def _handle(ctx: _Ctx, e, depth: int = 0, layer_override: Optional[str] = None):
                     _handle(ctx, sub, depth + 1, lay)
         elif t in ("TEXT", "MTEXT"):
             try:
-                ctx.texts.append(e.plain_text() if t == "MTEXT" else e.dxf.text)
+                txt = e.plain_text() if t == "MTEXT" else e.plain_text()
+                ctx.texts.append(txt)
+                if t == "MTEXT":
+                    h = e.dxf.get("char_height", 2.5)
+                    rot = e.get_rotation() if hasattr(e, "get_rotation") else e.dxf.get("rotation", 0.0)
+                    ins = e.dxf.insert
+                    # MTEXT-Bezugspunkt meist oben links: Grundlinie der 1. Zeile darunter
+                    base = (ins[0], ins[1] - h)
+                else:
+                    h = e.dxf.get("height", 2.5)
+                    rot = e.dxf.get("rotation", 0.0)
+                    base = e.dxf.insert
+                if txt.strip():
+                    x, y = _p(ctx, base)
+                    ctx.labels.append((txt.strip(), x, y, h * ctx.f, rot))
             except Exception:
                 pass
         elif t == "DIMENSION":
@@ -199,6 +214,7 @@ def load_dxf(path: str) -> Drawing:
         _handle(ctx, e)
     d.segments = ctx.segments
     d.texts = ctx.texts
+    d.labels = ctx.labels
     d.scale_hints = ctx.hints + detect_from_texts(ctx.texts)
     hidden = {name for name, (_, _, vis) in ctx.layer_cache.items() if not vis}
     for s in d.segments:

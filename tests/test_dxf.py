@@ -143,3 +143,20 @@ def test_scale_text_hint(tmp_path):
     doc.saveas(p)
     d = load_drawing(str(p))
     assert any(abs(h.factor - 0.5) < 1e-12 for h in d.scale_hints)
+
+
+def test_dxf_text_becomes_label(tmp_path):
+    import ezdxf
+    from eve_xt.core.importers import load_drawing
+    doc = ezdxf.new()
+    doc.header["$INSUNITS"] = 4
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (100, 0), (100, 50), (0, 50)], close=True)
+    msp.add_text("12 mm", dxfattribs={"height": 3.5, "insert": (10, 20)})
+    f = tmp_path / "t.dxf"
+    doc.saveas(f)
+    d = load_drawing(str(f))
+    assert d.labels and d.labels[0][0] == "12 mm"
+    t, x, y, h, a = d.labels[0]
+    assert (x, y, h) == (10, 20, 3.5)
+    assert len(d.segments) == 4                      # Text wird nicht geschnitten

@@ -10,7 +10,7 @@ from collections import Counter
 from typing import List
 
 from pdfminer.high_level import extract_pages
-from pdfminer.layout import LAParams, LTCurve, LTFigure, LTPage, LTTextContainer
+from pdfminer.layout import LAParams, LTChar, LTCurve, LTFigure, LTPage, LTTextContainer, LTTextLine
 
 from ..drawing import Drawing
 from ..geometry import Bezier, Line, Segment, dist
@@ -111,6 +111,15 @@ def load_pdf(path: str, fmt: str = "PDF") -> Drawing:
             names[layer] += 1
         elif isinstance(obj, LTTextContainer):
             texts.append(obj.get_text())
+            lines = [obj] if isinstance(obj, LTTextLine) else [x for x in obj if isinstance(x, LTTextLine)]
+            for ln in lines:
+                t = ln.get_text().strip()
+                chars = [ch for ch in ln if isinstance(ch, LTChar)]
+                if not t or not chars:
+                    continue
+                size = max(ch.size for ch in chars)
+                base = min(ch.y0 for ch in chars) + 0.2 * size      # ungefähr die Grundlinie
+                d.labels.append((t, ln.x0 * k, base * k, size * 0.72 * k, 0.0))
         elif isinstance(obj, (LTFigure, LTPage)) or hasattr(obj, "__iter__"):
             try:
                 for child in obj:

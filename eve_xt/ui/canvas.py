@@ -16,8 +16,8 @@ import os
 from typing import List, Optional, Set
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QTransform
-from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsScene, QGraphicsView, QLabel, QMenu,
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsSimpleTextItem, QGraphicsScene, QGraphicsView, QLabel, QMenu,
                                QRubberBand, QWidget)
 from shapely.geometry import LineString, Point, box
 from shapely.strtree import STRtree
@@ -133,6 +133,29 @@ class DrawingView(QGraphicsView):
             self.geoms.append(LineString(pts) if len(set(pts)) > 1 else Point(pts[0]))
         if self.geoms:
             self.tree = STRtree(self.geoms)
+        # Beschriftung, die als Text (nicht als Kurven) in der Datei steht: nur anzeigen
+        self.labels = []
+        for text, x, y, h, ang in project.drawing.labels:
+            it = QGraphicsSimpleTextItem(text)
+            f = QFont(self.font())
+            f.setPixelSize(100)
+            it.setFont(f)
+            cap = QFontMetricsF(f).capHeight() or 70.0
+            sc = h / cap
+            br = it.boundingRect()
+            asc = QFontMetricsF(f).ascent()
+            t = QTransform()
+            t.translate(x, y)
+            t.rotate(ang)
+            t.scale(sc, -sc)
+            t.translate(0, -asc)
+            it.setTransform(t)
+            it.setZValue(-2)
+            it.setAcceptedMouseButtons(Qt.NoButton)
+            it.setToolTip("Beschriftung (Text in der Datei) – wird nicht geschnitten")
+            self.scene().addItem(it)
+            self.labels.append(it)
+            ext = (min(ext[0], x), min(ext[1], y), max(ext[2], x + br.width() * sc), max(ext[3], y + h))
         pad = diag * 0.06
         self._content = QRectF(ext[0] - pad, ext[1] - pad,
                                ext[2] - ext[0] + 2 * pad, ext[3] - ext[1] + 2 * pad)
@@ -168,6 +191,8 @@ class DrawingView(QGraphicsView):
         self._pickable = self._active | self._ignored
         self._dups = p.dups.duplicates if p.remove_duplicates else set()
         self._hl = set()
+        for it in getattr(self, "labels", []):
+            it.setBrush(QColor(theme.c["muted"]))
         for i in range(len(self.items)):
             self._style(i)
 
@@ -196,6 +221,9 @@ class DrawingView(QGraphicsView):
             pen, z = _pen(col, 1.6, Qt.DashLine if gid in self._nocut else Qt.SolidLine), 1
         elif i in self._dups and p.is_enabled(i):
             pen, z = _pen(QColor(c["delete"]), 1.0, Qt.DashLine), 0
+        elif i in self._ignored and (i in p.text_segs or p.drawing.segments[i].linetype == "CONTINUOUS"):
+            # Beschriftung / gefüllte Fläche: durchgezogen in Grau, damit sie lesbar bleibt
+            pen, z = _pen(QColor(c["muted"]), 1.0), -1
         else:
             pen, z = _pen(QColor(c["off"]), 1.0, Qt.DashLine), -1
         item.setPen(pen)
