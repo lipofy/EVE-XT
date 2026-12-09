@@ -1,0 +1,398 @@
+[
+ {
+  "material": "Ag",
+  "dicke": 1,
+  "vorschub": 300,
+  "gas": "O2",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Ag (Silberschaum)",
+  "dicke": 2,
+  "vorschub": 800,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Ag (Silberschaum, dichtes Material)",
+  "dicke": 2,
+  "vorschub": 250,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Al2O3",
+  "dicke": 0.63,
+  "vorschub": 2000,
+  "gas": "Luft",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Al2O3",
+  "dicke": 1,
+  "vorschub": 1000,
+  "gas": "Luft",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "AlN",
+  "dicke": 0.65,
+  "vorschub": 1000,
+  "gas": "O",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Fokussuche Alu schw",
+  "dicke": 1,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Alu schw. Elox + Folie",
+  "dicke": 0.7,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aluminium",
+  "dicke": 1,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 16,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aluminium",
+  "dicke": 1.5,
+  "vorschub": 600,
+  "gas": "N",
+  "druck": 16,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aluminium",
+  "dicke": 2,
+  "vorschub": 400,
+  "gas": "N",
+  "druck": 16,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aluminium",
+  "dicke": 3,
+  "vorschub": 400,
+  "gas": "O",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aurum (Gold), 18 Karat",
+  "dicke": 1,
+  "vorschub": null,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Aurum (Gold), 18 Karat",
+  "dicke": 3,
+  "vorschub": 20,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Brass",
+  "dicke": 1,
+  "vorschub": 750,
+  "gas": "N",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 0.1,
+  "vorschub": 200,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 0.8,
+  "vorschub": 1200,
+  "gas": "O",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 1.5,
+  "vorschub": 350,
+  "gas": "O",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 1.6,
+  "vorschub": 350,
+  "gas": "O",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 2,
+  "vorschub": 150,
+  "gas": "O",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Kupfer",
+  "dicke": 2.5,
+  "vorschub": 70,
+  "gas": "O",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Copper + Zn coating",
+  "dicke": 0.15,
+  "vorschub": 100,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Cu",
+  "dicke": 1,
+  "vorschub": 400,
+  "gas": "Luft",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "FeSi",
+  "dicke": 0.5,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "FeSi",
+  "dicke": 0.5,
+  "vorschub": 1000,
+  "gas": "O",
+  "druck": 12,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Messing",
+  "dicke": 0.8,
+  "vorschub": 600,
+  "gas": "Luft",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Messing",
+  "dicke": 1,
+  "vorschub": 250,
+  "gas": "N2",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Nickel",
+  "dicke": 0.1,
+  "vorschub": 10000,
+  "gas": "N",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Sapphire",
+  "dicke": 0.4,
+  "vorschub": 500,
+  "gas": "N",
+  "druck": 10,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Sapphire",
+  "dicke": 0.4,
+  "vorschub": 500,
+  "gas": "N",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Si",
+  "dicke": 0.65,
+  "vorschub": 4000,
+  "gas": "N",
+  "druck": 7,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 0.1,
+  "vorschub": 200,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 0.5,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 0.8,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 0.8,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1,
+  "vorschub": 1000,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1.2,
+  "vorschub": 500,
+  "gas": "N2",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1.5,
+  "vorschub": 800,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1.57,
+  "vorschub": 450,
+  "gas": "N",
+  "druck": 15,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1.57,
+  "vorschub": 250,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 1.7,
+  "vorschub": 300,
+  "gas": "O",
+  "druck": 6,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 2,
+  "vorschub": 330,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V2A",
+  "dicke": 2.35,
+  "vorschub": 150,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ },
+ {
+  "material": "Edelstahl V4A",
+  "dicke": 2.1,
+  "vorschub": 330,
+  "gas": "N",
+  "druck": 18,
+  "kommentar": "",
+  "einstechzeit": null
+ }
+]

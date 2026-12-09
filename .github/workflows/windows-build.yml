@@ -1,0 +1,40 @@
+name: Windows-Build
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Abhängigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+      - name: Tests
+        run: python -m pytest -q
+      - name: EXE bauen
+        run: |
+          python -m PyInstaller --noconfirm EVE-XT.spec
+          xcopy /E /I /Y beispiele dist\EVE-XT\beispiele
+          copy /Y README.md dist\EVE-XT\LIESMICH.md
+        shell: cmd
+      - name: Selbsttest der EXE
+        run: |
+          start /wait "" dist\EVE-XT\EVE-XT.exe --selftest
+          set RC=%ERRORLEVEL%
+          type dist\EVE-XT\selbsttest.log
+          del dist\EVE-XT\selbsttest.log
+          exit /b %RC%
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EVE-XT-Windows
+          path: dist/EVE-XT
+          retention-days: 30
