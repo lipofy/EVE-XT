@@ -57,6 +57,7 @@ class DrawingView(QGraphicsView):
         self._pan: Optional[QPoint] = None
         self._press_mods = Qt.NoModifier
         self._content = QRectF(0, 0, 100, 100)
+        self._colors, self._active, self._dups = {}, set(), set()
 
     # ------------------------------------------------------------ Aufbau
     def set_project(self, project: Optional[Project]):
@@ -102,22 +103,29 @@ class DrawingView(QGraphicsView):
         p = self.project
         if not p:
             return
-        colors = {g.id: QColor(g.color) for g in p.groups}
-        active = set(p.active)
-        dups = p.dups.duplicates if p.remove_duplicates else set()
-        for i, item in enumerate(self.items):
-            if i in self.selected:
-                pen, z = _pen(SEL_COLOR, 3.2), 3
-            elif i in active:
-                c = colors.get(p.group_of(i), QColor("#000"))
-                w = 2.6 if i == self.hover else 1.6
-                pen, z = _pen(c, w), 2 if i == self.hover else 1
-            elif i in dups and p.is_enabled(i):
-                pen, z = _pen(DUP_COLOR, 1.2, Qt.DashLine), 0
-            else:
-                pen, z = _pen(OFF_COLOR, 1.0, Qt.DashLine), -1
-            item.setPen(pen)
-            item.setZValue(z)
+        self._colors = {g.id: QColor(g.color) for g in p.groups}
+        self._active = set(p.active)
+        self._dups = p.dups.duplicates if p.remove_duplicates else set()
+        for i in range(len(self.items)):
+            self._style(i)
+
+    def _style(self, i: int):
+        p = self.project
+        if not p or i < 0 or i >= len(self.items):
+            return
+        if i in self.selected:
+            pen, z = _pen(SEL_COLOR, 3.2), 3
+        elif i in self._active:
+            c = self._colors.get(p.group_of(i), QColor("#000"))
+            w = 2.6 if i == self.hover else 1.6
+            pen, z = _pen(c, w), 2 if i == self.hover else 1
+        elif i in self._dups and p.is_enabled(i):
+            pen, z = _pen(DUP_COLOR, 1.2, Qt.DashLine), 0
+        else:
+            pen, z = _pen(OFF_COLOR, 1.0, Qt.DashLine), -1
+        item = self.items[i]
+        item.setPen(pen)
+        item.setZValue(z)
 
     # ------------------------------------------------------------ Auswahl
     def _pick(self, vp: QPoint) -> int:
@@ -213,8 +221,9 @@ class DrawingView(QGraphicsView):
             return
         h = self._pick(pos)
         if h != self.hover:
-            self.hover = h
-            self.refresh_styles()
+            old, self.hover = self.hover, h
+            self._style(old)
+            self._style(h)
             self.hoverChanged.emit(h)
 
     def mouseReleaseEvent(self, e):
@@ -289,8 +298,8 @@ class DrawingView(QGraphicsView):
 
     def leaveEvent(self, e):
         if self.hover != -1:
-            self.hover = -1
-            self.refresh_styles()
+            old, self.hover = self.hover, -1
+            self._style(old)
             self.hoverChanged.emit(-1)
         super().leaveEvent(e)
 
