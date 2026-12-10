@@ -31,6 +31,7 @@ class Theme(QObject):
         self.dark = False
         self.c = dict(LIGHT)
         self._hooked = False
+        self.font_pt = 10.0
 
     @staticmethod
     def system_is_dark() -> bool:
@@ -39,9 +40,14 @@ class Theme(QObject):
         except Exception:
             return False
 
-    def apply(self, app, mode: str = None):
+    def apply(self, app, mode: str = None, font_pt: float = None):
         if mode:
             self.mode = mode
+        if font_pt:
+            self.font_pt = max(7.0, min(20.0, float(font_pt)))
+            f = app.font()
+            f.setPointSizeF(self.font_pt)
+            app.setFont(f)
         if not self._hooked:
             try:
                 QGuiApplication.styleHints().colorSchemeChanged.connect(
@@ -70,19 +76,21 @@ class Theme(QObject):
 
     def stylesheet(self) -> str:
         c = self.c
+        k = self.font_pt / 10.0
+        pt = lambda v: f"{v * k:.1f}pt"
         return f"""
-        QWidget {{ font-size: 10pt; }}
+        QWidget {{ font-size: {pt(10)}; }}
         QToolTip {{ background:{c['card']}; color:{c['text']}; border:1px solid {c['border']}; padding:4px; }}
         QFrame#card {{ background:{c['card']}; border:1px solid {c['border']}; border-radius:10px; }}
-        QLabel#cardTitle {{ font-size:9pt; font-weight:600; color:{c['muted']};
+        QLabel#cardTitle {{ font-size:{pt(9)}; font-weight:600; color:{c['muted']};
                             text-transform:uppercase; letter-spacing:0.5px; }}
-        QLabel#big {{ font-size:16pt; font-weight:600; }}
+        QLabel#big {{ font-size:{pt(16)}; font-weight:600; }}
         QLabel#muted {{ color:{c['muted']}; }}
         QFrame#result {{ background:{c['result']}; border-radius:10px; }}
         QFrame#result QLabel {{ color:{c['result_text']}; background:transparent; }}
         QFrame#result QLabel#resMuted {{ color:{c['result_muted']}; }}
-        QFrame#result QLabel#resBig {{ font-size:22pt; font-weight:700; }}
-        QFrame#result QLabel#resMid {{ font-size:12pt; font-weight:600; }}
+        QFrame#result QLabel#resBig {{ font-size:{pt(22)}; font-weight:700; }}
+        QFrame#result QLabel#resMid {{ font-size:{pt(12)}; font-weight:600; }}
         QFrame#result QToolButton {{ color:{c['result_muted']}; border:none; background:transparent; }}
         QFrame#banner {{ background:{c['warn_bg']}; border-bottom:1px solid {c['border']}; }}
         QFrame#banner QLabel {{ color:{c['warn']}; background:transparent; }}

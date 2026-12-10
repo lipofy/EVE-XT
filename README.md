@@ -116,3 +116,8 @@ python -m eve_xt          # Programm starten
 
 Struktur: `eve_xt/core` (Geometrie, Import, Nesting, Kalkulation, Parameter – ohne Oberfläche, voll
 getestet), `eve_xt/ui` (PySide6-Oberfläche). Plan und offene Punkte: [PLAN.md](PLAN.md).
+
+**Einfach / Erweitert (ab 0.6.0):** Oben in der Kalkulation umschalten. „Einfach“ zeigt nur Material, Platte und
+Preis (EK, Faktor, Bestellmenge); „Erweitert“ zusätzlich Zeiten, Abstandsvorschläge und alle aufklappbaren Bereiche.
+Die Wahl wird gespeichert. Erklärungen stehen als Hover-Text an Beschriftungen und Feldern.
+**Schriftgröße:** Einstellungen → Preise & Zeiten → Schriftgröße (7–20 pt, Standard 10 pt).

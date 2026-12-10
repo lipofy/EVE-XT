@@ -112,10 +112,11 @@ def setup_app(app) -> None:
     from .core.params import load_settings
     from .ui.theme import theme
     try:
-        mode = load_settings().theme
+        st = load_settings()
+        mode, font_pt = st.theme, st.font_pt
     except Exception:
-        mode = "system"
-    theme.apply(app, mode)
+        mode, font_pt = "system", 10.0
+    theme.apply(app, mode, font_pt)
 
 
 def main() -> int:

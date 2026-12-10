@@ -596,6 +596,8 @@ class MainWindow(QMainWindow):
         self._material_plate()
         if gid and gid not in (G_OUTER, G_INNER, G_SKIP, G_MATERIAL):
             self.side.set_page(1)
+            self.calc.set_advanced(True)
+            self.calc.mode_group.button(1).setChecked(True)
             self.calc.sec_groups.btn.setChecked(True)
 
     def _force(self, ids):
@@ -641,6 +643,8 @@ class MainWindow(QMainWindow):
         self.calc.rebuild_groups()
         self._groups_changed()
         self.side.set_page(1)
+        self.calc.set_advanced(True)
+        self.calc.mode_group.button(1).setChecked(True)
         self.calc.sec_groups.btn.setChecked(True)
 
     def _select_contours(self, cids):
@@ -828,8 +832,8 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             self.calc.apply_settings(old, self.settings)
-            if self.settings.theme != old.theme:
-                theme.apply(QApplication.instance(), self.settings.theme)
+            if self.settings.theme != old.theme or self.settings.font_pt != old.font_pt:
+                theme.apply(QApplication.instance(), self.settings.theme, self.settings.font_pt)
             if self.project:
                 self.project.plate_sizes = [(pf.width, pf.height) for pf in self.settings.plate_formats]
             if self.project:

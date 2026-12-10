@@ -7,7 +7,7 @@ from typing import List, Optional
 
 from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QColor, QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QTreeWidget, QTreeWidgetItem, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QDoubleSpinBox, QAbstractItemView, QCheckBox, QComboBox, QTreeWidget, QTreeWidgetItem, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QMessageBox, QPushButton, QTabWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QTreeWid
 from ..core import params as P
 from ..core.scale import scale_label, snap_to_standard
 from .theme import theme
-from .widgets import buttons, dspin, fmt
+from .widgets import apply_tips, buttons, dspin, fmt
 
 
 # =====================================================================
@@ -167,6 +167,15 @@ class SettingsDialog(QDialog):
             self.theme_box.addItem(label, key)
         self.theme_box.setCurrentIndex(max(self.theme_box.findData(settings.theme), 0))
         f.addRow("Darstellung", self.theme_box)
+        self.font_pt = QDoubleSpinBox()
+        self.font_pt.setRange(7, 20)
+        self.font_pt.setDecimals(1)
+        self.font_pt.setSingleStep(0.5)
+        self.font_pt.setSuffix(" pt")
+        self.font_pt.setValue(float(getattr(settings, "font_pt", 10.0)))
+        self.font_pt.setToolTip("Schriftgröße der ganzen Oberfläche (Standard 10 pt). "
+                                "Wird sofort nach dem Speichern übernommen.")
+        f.addRow("Schriftgröße", self.font_pt)
         tabs.addTab(w, "Preise && Zeiten")
 
         # Platten
@@ -231,7 +240,8 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addWidget(tabs)
+        lay.addWidget(bb)
+        apply_tips(self)
         lay.addWidget(bb)
 
     def _add_excel(self):
@@ -265,6 +275,7 @@ class SettingsDialog(QDialog):
         s.post_per_piece = self.post_piece.value()
         s.post_parallel = self.post_par.isChecked()
         s.theme = self.theme_box.currentData()
+        s.font_pt = self.font_pt.value()
         s.factor = self.factor.value()
         s.rounding = self.rounding.currentData()
         s.snap_tol = self.snap.value()

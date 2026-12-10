@@ -20,7 +20,7 @@ from ..core.project import G_INNER, G_OUTER, G_SKIP, CutGroup, Project
 from ..core.scale import STANDARD_SCALES, scale_label
 from ..core.shapes import contour_label, identical_groups, segment_info
 from .theme import theme
-from .widgets import dspin, fmt, fmt_time, ispin
+from .widgets import apply_tips, dspin, fmt, fmt_time, ispin
 
 
 # =====================================================================  Bausteine
@@ -222,6 +222,7 @@ class MeasurePanel(QWidget):
         self.layers.setMaximumHeight(120)
         self.warn = self.sec_draw.add(muted())
         lay.addWidget(self.sec_draw)
+        apply_tips(self)
 
         self.scale_combo.currentIndexChanged.connect(self._combo)
         self.factor.valueChanged.connect(self._factor)
@@ -560,6 +561,28 @@ class CalcPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(10)
+        self._adv = settings.ui_mode == "erweitert"
+        self._has = False
+        self._hint_ok = False
+        self.adv: List[QWidget] = []          # nur in „Erweitert“ sichtbar
+
+        # Einfach / Erweitert
+        mrow = QHBoxLayout()
+        mrow.setSpacing(4)
+        self.mode_group = QButtonGroup(self)
+        for i, (text, tip) in enumerate((
+                ("Einfach", "Nur das Nötigste für eine schnelle Kalkulation: Material, Platte, Preis."),
+                ("Erweitert", "Alle Einstellungen: Zeiten, Stundensätze, Schnittbereiche, Abstände, "
+                              "PDF-Kopfdaten und Rechenweg."))):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setObjectName("segment")
+            b.setToolTip(tip)
+            self.mode_group.addButton(b, i)
+            mrow.addWidget(b)
+        self.mode_group.button(1 if self._adv else 0).setChecked(True)
+        self.mode_group.idClicked.connect(lambda i: self.set_advanced(i == 1))
+        lay.addLayout(mrow)
 
         # Material
         c = Card("Material")
@@ -618,7 +641,7 @@ class CalcPanel(QWidget):
         self.takt.setToolTip("Zeit je Platte: Rohplatte einlegen und nach dem Schneiden "
                              "samt aller geschnittenen Teile herausnehmen.")
         self.post_piece = dspin(settings.post_per_piece, 0, 1e6, 3, 1, "s")
-        self.post_par = QCheckBox("läuft während des Schneidens")
+        self.post_par = QCheckBox("parallel zum Schneiden")
         self.post_par.setChecked(settings.post_parallel)
         self.post_par.setToolTip("Die Teile einer Platte werden nachbearbeitet, während die nächste "
                                  "Platte geschnitten wird.\nBerechnet wird nur die Zeit, die länger "
@@ -629,12 +652,17 @@ class CalcPanel(QWidget):
                             "der Auftragspreis gesamt und die Anzahl benötigter Platten.")
         f.addRow("Einkauf je Platte", self.ek)
         f.addRow("Faktor Material", self.factor)
-        f.addRow("Ein- und Auslegen (Taktzeit)", self.takt)
-        f.addRow("Nachbearbeitung je Stück", self.post_piece)
-        f.addRow("", self.post_par)
         f.addRow("Bestellmenge (optional)", self.qty)
         c.add(f)
+        tw = QWidget()
+        f = QFormLayout(tw)
+        f.setContentsMargins(0, 0, 0, 0)
+        f.addRow("Taktzeit je Platte", self.takt)
+        f.addRow("Nachbearb. je Stück", self.post_piece)
+        f.addRow("", self.post_par)
+        self.adv.append(c.add(tw))
         self.time_info = c.add(muted())
+        self.adv.append(self.time_info)
         lay.addWidget(c)
 
         # Erweitert
@@ -666,6 +694,7 @@ class CalcPanel(QWidget):
         f.addRow("", self.full)
         f.addRow("Rundung", self.rounding)
         s.add(f)
+        self.adv.append(s)
         lay.addWidget(s)
 
         s = Section("Schnittbereiche (unterschiedlich schneiden)")
@@ -698,6 +727,7 @@ class CalcPanel(QWidget):
         f.addRow("", r)
         s.add(f)
         self.sec_groups = s
+        self.adv.append(s)
         lay.addWidget(s)
 
         s = Section("Platte: Rand & Abstände")
@@ -719,6 +749,7 @@ class CalcPanel(QWidget):
         f.addRow("Teile in der Zeichnung", self.parts)
         s.add(f)
         self.sec_plate = s
+        self.adv.append(s)
         lay.addWidget(s)
 
         s = Section("Kopfdaten für das PDF")
@@ -730,6 +761,7 @@ class CalcPanel(QWidget):
                        ("Besonderes", self.h_notes)):
             f.addRow(lab, w)
         s.add(f)
+        self.adv.append(s)
         lay.addWidget(s)
 
         s = Section("Rechenweg (wie in der Excel)")
@@ -739,8 +771,11 @@ class CalcPanel(QWidget):
         self.res_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.res_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         s.add(self.res_table)
+        self.adv.append(s)
         lay.addWidget(s)
         lay.addStretch(1)
+        self._apply_mode()
+        apply_tips(self)
 
         # Signale
         self.material.currentIndexChanged.connect(self._material_changed)
@@ -880,12 +915,15 @@ class CalcPanel(QWidget):
         NestDialog(self.window(), res, self.preview.plate, self.preview.margin, d).exec()
 
     def set_nest(self, res: Optional[NestResult]):
+        self._hint_ok = False
         self.nest_hint.setVisible(False)
         self.nest_count = res.pieces if res else 0
         if res is None:
             self.nest_info.setText("Kein geschlossener Umriss – Stück pro Platte bitte selbst eintragen.")
         else:
             self.nest_info.setText(res.describe())
+        self.preview.setToolTip((res.describe() + "\n\n" if res else "") +
+                                "Klicken für große Ansicht und Export")
         if self.auto.isChecked():
             self._busy = True
             self.ppp.setValue(self.nest_count)
@@ -901,6 +939,7 @@ class CalcPanel(QWidget):
     def show_gap_options(self, opts, gap: float, count: int):
         """Abstand dynamisch: Stückzahl je Abstand, anklickbar. opts = [(Abstand, Stück), …]."""
         if not opts or len(opts) < 2 and abs(opts[0][0] - gap) < 1e-9:
+            self._hint_ok = False
             self.nest_hint.setVisible(False)
             return
         parts = []
@@ -914,7 +953,10 @@ class CalcPanel(QWidget):
         better = [n for g, n in opts if g < gap and n > count]
         head = "Mehr Stück mit kleinerem Abstand:" if better else "Abstand zwischen den Teilen:"
         self.nest_hint.setText(head + "<br>" + " · ".join(parts))
-        self.nest_hint.setVisible(True)
+        self.nest_hint.setToolTip("Klick auf einen Abstand übernimmt ihn. Kleinerer Abstand = mehr Teile, "
+                                  "aber schmalere Stege (Wärme, Verzug, Stabilität beachten).")
+        self._hint_ok = True
+        self.nest_hint.setVisible(self._adv)
 
     def _take_hint(self, link=None):
         try:
@@ -925,11 +967,28 @@ class CalcPanel(QWidget):
     def pieces_per_plate(self) -> int:
         return self.ppp.value()
 
+    def set_advanced(self, on: bool):
+        self._adv = on
+        self.settings.ui_mode = "erweitert" if on else "einfach"
+        try:
+            from ..core.params import save_settings
+            save_settings(self.settings)
+        except OSError:
+            pass
+        self._apply_mode()
+
+    def _apply_mode(self):
+        for w in self.adv:
+            w.setVisible(self._adv)
+        self.sec_groups.setVisible(self._adv and self._has)
+        self.nest_info.setVisible(self._adv and self._has)
+        self.nest_hint.setVisible(self._adv and self._hint_ok)
+
     def set_has_drawing(self, has: bool):
+        self._has = has
         self.manual.setVisible(not has)
-        self.sec_groups.setVisible(has)
+        self._apply_mode()
         self.preview.setVisible(has)
-        self.nest_info.setVisible(has)
         self.auto.setVisible(has)
         if not has:
             self._busy = True

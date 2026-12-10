@@ -98,6 +98,8 @@ class Settings:
     post_per_piece: float = 10.0  # s
     post_parallel: bool = True    # Nachbearbeitung während des Schneidens
     theme: str = "system"         # "system" | "light" | "dark"
+    font_pt: float = 10.0         # Schriftgröße der Oberfläche [pt]
+    ui_mode: str = "einfach"      # Kalkulation: "einfach" | "erweitert"
     factor: float = 1.3
     rounding: str = "excel"
     snap_tol: float = 0.01        # Fangtoleranz Konturen [mm]
