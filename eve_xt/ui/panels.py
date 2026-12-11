@@ -378,8 +378,14 @@ class MeasurePanel(QWidget):
         if ids:
             self.selectContours.emit(ids)
 
-    def show_selection(self, ids):
+    def show_selection(self, ids, n_labels: int = 0):
         p = self.project
+        if p and not ids and n_labels:
+            self.sel.setText(f"{n_labels} Beschriftung" + ("en" if n_labels > 1 else ""))
+            self.sel_sub.setText("Text aus der Datei – wird nicht geschnitten. Entf oder „Markierte löschen“ "
+                                 "entfernt sie aus der Ansicht.")
+            self.del_btn.setEnabled(True)
+            return
         if not p or not ids:
             self.sel.setText("–")
             self.sel_sub.setText(self.HINT)

@@ -173,6 +173,7 @@ class MainWindow(QMainWindow):
         v.selectionChanged.connect(self._selection_changed)
         v.hoverChanged.connect(self._hover)
         v.deleteRequested.connect(self.delete_ids)
+        v.labelsDeleteRequested.connect(lambda ks: self.delete_ids(set(), ks))
         v.assignRequested.connect(self._assign)
         v.newGroupRequested.connect(self._new_group)
         v.forceRequested.connect(self._force)
@@ -180,7 +181,7 @@ class MainWindow(QMainWindow):
         m = self.measure
         m.selectContours.connect(self._select_contours)
         m.selectAll.connect(v.select_all)
-        m.deleteSelection.connect(lambda: self.delete_ids(set(v.selected)))
+        m.deleteSelection.connect(lambda: self.delete_ids(set(v.selected), set(v.sel_labels)))
         m.scaleChanged.connect(self._scale_changed)
         m.calibrateRequested.connect(self._calibrate)
         m.optionsChanged.connect(self._options_changed)
@@ -445,7 +446,7 @@ class MainWindow(QMainWindow):
         snap = dict(calc=self._calc_base)
         p = self.project
         if p:
-            snap.update(deleted=set(p.deleted), forced=set(p.forced), assignment=dict(p.assignment),
+            snap.update(deleted=set(p.deleted), deleted_labels=set(p.deleted_labels), forced=set(p.forced), assignment=dict(p.assignment),
                         groups=[CutGroup(**vars(g)) for g in p.groups])
         return snap
 
@@ -479,6 +480,8 @@ class MainWindow(QMainWindow):
             p = self.project
             if p and "deleted" in snap:
                 p.deleted = set(snap["deleted"])
+                p.deleted_labels = set(snap.get("deleted_labels", ()))
+                self.view.sel_labels = set()
                 p.forced = set(snap.get("forced", ()))
                 p.assignment = dict(snap["assignment"])
                 p.groups = snap["groups"]
@@ -518,17 +521,27 @@ class MainWindow(QMainWindow):
         for a in (self.a_redo, self.t_redo):
             a.setEnabled(bool(self.redo_stack))
 
-    def delete_ids(self, ids):
+    def delete_ids(self, ids, labels=()):
         p = self.project
-        ids = set(ids or ()) - (p.deleted if p else set())
-        if not p or not ids:
+        if not p:
+            return
+        ids = set(ids or ()) - p.deleted
+        labels = set(labels or ()) - p.deleted_labels
+        if not ids and not labels:
             return
         self._push_undo()
-        L = p.length_of(ids)
-        p.deleted |= ids
-        self.view.selected -= ids
+        msg = []
+        if ids:
+            L = p.length_of(ids)
+            p.deleted |= ids
+            self.view.selected -= ids
+            msg.append(f"{len(ids)} Element(e) gelöscht ({fmt(L, 3)} mm)")
+        if labels:
+            p.deleted_labels |= labels
+            self.view.sel_labels -= labels
+            msg.append(f"{len(labels)} Beschriftung(en) entfernt")
         self._reanalyze()
-        self.status.setText(f"{len(ids)} Element(e) gelöscht ({fmt(L, 3)} mm) – Strg+Z macht es rückgängig.")
+        self.status.setText(" · ".join(msg) + " – Strg+Z macht es rückgängig.")
 
     # ------------------------------------------------------------ Änderungen
     def _reanalyze(self):
@@ -658,7 +671,7 @@ class MainWindow(QMainWindow):
         self.view.select_ids(ids)
 
     def _selection_changed(self):
-        self.measure.show_selection(self.view.selected)
+        self.measure.show_selection(self.view.selected, len(self.view.sel_labels))
 
     def _hover(self, i: int):
         p = self.project

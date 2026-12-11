@@ -57,6 +57,7 @@ class DrawingView(QGraphicsView):
     hoverChanged = Signal(int)
     fileDropped = Signal(str)
     deleteRequested = Signal(object)      # set[int]
+    labelsDeleteRequested = Signal(object)  # set[int] – Beschriftungen (Text aus der Datei)
     assignRequested = Signal(str)         # Gruppen-ID für aktuelle Auswahl ("" = automatisch)
     newGroupRequested = Signal()
     forceRequested = Signal(object)       # ausgeblendete Elemente doch schneiden
@@ -80,6 +81,10 @@ class DrawingView(QGraphicsView):
         self.geoms = []
         self.tree: Optional[STRtree] = None
         self.selected: Set[int] = set()
+        self.sel_labels: Set[int] = set()
+        self._hl_labels: Set[int] = set()
+        self._erasing_labels: Set[int] = set()
+        self.labels = []
         self.hover = -1
         self.tool = SELECT
         self._rubber = QRubberBand(QRubberBand.Rectangle, self.viewport())
@@ -133,8 +138,11 @@ class DrawingView(QGraphicsView):
             self.geoms.append(LineString(pts) if len(set(pts)) > 1 else Point(pts[0]))
         if self.geoms:
             self.tree = STRtree(self.geoms)
-        # Beschriftung, die als Text (nicht als Kurven) in der Datei steht: nur anzeigen
+        # Beschriftung, die als Text (nicht als Kurven) in der Datei steht: wird nie geschnitten,
+        # lässt sich aber einzeln markieren und löschen
         self.labels = []
+        self.sel_labels: Set[int] = set()
+        self._hl_labels: Set[int] = set()
         for text, x, y, h, ang in project.drawing.labels:
             it = QGraphicsSimpleTextItem(text)
             f = QFont(self.font())
@@ -152,7 +160,6 @@ class DrawingView(QGraphicsView):
             it.setTransform(t)
             it.setZValue(-2)
             it.setAcceptedMouseButtons(Qt.NoButton)
-            it.setToolTip("Beschriftung (Text in der Datei) – wird nicht geschnitten")
             self.scene().addItem(it)
             self.labels.append(it)
             ext = (min(ext[0], x), min(ext[1], y), max(ext[2], x + br.width() * sc), max(ext[3], y + h))
@@ -191,8 +198,7 @@ class DrawingView(QGraphicsView):
         self._pickable = self._active | self._ignored
         self._dups = p.dups.duplicates if p.remove_duplicates else set()
         self._hl = set()
-        for it in getattr(self, "labels", []):
-            it.setBrush(QColor(theme.c["muted"]))
+        self.style_labels()
         for i in range(len(self.items)):
             self._style(i)
 
@@ -228,6 +234,61 @@ class DrawingView(QGraphicsView):
             pen, z = _pen(QColor(c["off"]), 1.0, Qt.DashLine), -1
         item.setPen(pen)
         item.setZValue(z)
+
+    def style_labels(self):
+        p = self.project
+        c = theme.c
+        for k, it in enumerate(getattr(self, "labels", [])):
+            it.setVisible(not (p and k in p.deleted_labels))
+            if k in self._hl_labels and self.tool == DELETE:
+                col, z = c["delete"], 4
+            elif k in self.sel_labels:
+                col, z = c["sel"], 3
+            elif k in self._hl_labels:
+                col, z = c["text"], 2
+            else:
+                col, z = c["muted"], -2
+            it.setBrush(QColor(col))
+            it.setZValue(z)
+
+    def _label_hits(self, rect: QRectF, contained: bool = False) -> Set[int]:
+        p = self.project
+        out = set()
+        for k, it in enumerate(getattr(self, "labels", [])):
+            if p and k in p.deleted_labels:
+                continue
+            r = it.sceneBoundingRect()
+            if (rect.contains(r) if contained else rect.intersects(r)):
+                out.add(k)
+        return out
+
+    def _pick_label(self, vp: QPoint) -> int:
+        sp = self.mapToScene(vp)
+        tol = 4.0 / max(abs(self.transform().m11()), 1e-12)
+        hits = self._label_hits(QRectF(sp.x() - tol, sp.y() - tol, 2 * tol, 2 * tol))
+        return min(hits) if hits else -1
+
+    def _set_hl_labels(self, ks: Set[int]):
+        if ks != self._hl_labels:
+            self._hl_labels = set(ks)
+            self.style_labels()
+
+    def select_labels(self, ks):
+        self.sel_labels = set(ks)
+        self.style_labels()
+        self.selectionChanged.emit()
+
+    def _label_tip(self, k: int, pos: QPoint):
+        text = self.project.drawing.labels[k][0]
+        head = "<b>Klick = löschen</b><br>" if self.tool == DELETE else ""
+        self.tip.setText(f"{head}Beschriftung „{text}“<br><i>Text aus der Datei – wird nicht geschnitten</i>"
+                         + ("" if self.tool == DELETE else "<br>Klick markiert · Entf löscht"))
+        self.tip.adjustSize()
+        x = min(pos.x() + 16, self.viewport().width() - self.tip.width() - 4)
+        y = min(pos.y() + 18, self.viewport().height() - self.tip.height() - 4)
+        self.tip.move(max(x, 4), max(y, 4))
+        self.tip.show()
+        self.tip.raise_()
 
     def _set_hl(self, ids: Set[int]):
         old = self._hl
@@ -293,8 +354,13 @@ class DrawingView(QGraphicsView):
             self.select_ids(self.project.active)
 
     def clear_selection(self):
+        if getattr(self, "sel_labels", None):
+            self.sel_labels = set()
+            self.style_labels()
         if self.selected:
             self.select_ids(set())
+        else:
+            self.selectionChanged.emit()
 
     def select_ids(self, ids):
         old = self.selected
@@ -314,6 +380,7 @@ class DrawingView(QGraphicsView):
         if e.button() == Qt.LeftButton and self.project and self.tool == DELETE:
             # Radiergummi: sofort löschen, beim Ziehen alles Überfahrene
             self._erasing = set()
+            self._erasing_labels = set()
             self._erase_single = bool(e.modifiers() & Qt.AltModifier)
             self._erase_at(e.position().toPoint())
             return
@@ -349,6 +416,7 @@ class DrawingView(QGraphicsView):
             ids = self._erase_hits(pos, bool(e.modifiers() & Qt.AltModifier))
             if ids != self._hl:
                 self._set_hl(ids)
+            self._set_hl_labels(self._erase_label_hits(pos) if not ids else set())
             self.tip.hide()
             return
         h = self._pick(pos)
@@ -356,6 +424,11 @@ class DrawingView(QGraphicsView):
             self.hover = h
             self._set_hl(self.expand(h, bool(e.modifiers() & Qt.AltModifier)))
             self.hoverChanged.emit(h)
+        k = self._pick_label(pos) if h < 0 else -1
+        self._set_hl_labels({k} if k >= 0 else set())
+        if k >= 0:
+            self._label_tip(k, pos)
+            return
         self._show_tip(h, pos)
 
     def _show_tip(self, h: int, pos: QPoint):
@@ -400,9 +473,19 @@ class DrawingView(QGraphicsView):
                 out |= self.expand(k, single)
         return out
 
+    def _erase_label_hits(self, vp: QPoint) -> Set[int]:
+        a = self.mapToScene(vp - QPoint(self.ERASER, self.ERASER))
+        b = self.mapToScene(vp + QPoint(self.ERASER, self.ERASER))
+        return self._label_hits(QRectF(QPointF(min(a.x(), b.x()), min(a.y(), b.y())),
+                                       QPointF(max(a.x(), b.x()), max(a.y(), b.y()))))
+
     def _erase_at(self, vp: QPoint):
         ids = self._erase_hits(vp, self._erase_single) - self._erasing
         if not ids:
+            ks = self._erase_label_hits(vp) - self._erasing_labels
+            for k in ks:
+                self.labels[k].setVisible(False)
+            self._erasing_labels |= ks
             return
         self._erasing |= ids
         for i in ids:                       # sofort ausblenden, gelöscht wird beim Loslassen
@@ -413,8 +496,12 @@ class DrawingView(QGraphicsView):
     def mouseReleaseEvent(self, e):
         if self._erasing is not None and e.button() == Qt.LeftButton:
             ids, self._erasing = self._erasing, None
+            ks, self._erasing_labels = self._erasing_labels, set()
+            self._hl_labels = set()
             if ids:
                 self.deleteRequested.emit(ids)
+            if ks:
+                self.labelsDeleteRequested.emit(ks)
             return
         if self._pan is not None and e.button() in (Qt.MiddleButton, Qt.LeftButton):
             self._pan = None
@@ -427,14 +514,35 @@ class DrawingView(QGraphicsView):
             if self._rubber.isVisible():
                 self._rubber.hide()
                 ids = self._in_rect(self._rubber.geometry(), single)
+                g = self._rubber.geometry()
+                a, b = self.mapToScene(g.topLeft()), self.mapToScene(g.bottomRight())
+                ks = self._label_hits(QRectF(QPointF(min(a.x(), b.x()), min(a.y(), b.y())),
+                                             QPointF(max(a.x(), b.x()), max(a.y(), b.y()))), contained=True)
                 if self.tool == DELETE:
                     if ids:
                         self.deleteRequested.emit(ids)
+                    if ks:
+                        self.labelsDeleteRequested.emit(ks)
                 else:
+                    self.sel_labels = (self.sel_labels | ks) if add else ks
+                    self.style_labels()
                     self.select_ids((self.selected | ids) if add else ids)
             else:
                 i = self._pick(self._press)
-                if self.tool == DELETE:
+                k = self._pick_label(self._press) if i < 0 else -1
+                if k >= 0:
+                    self.tip.hide()
+                    if self.tool == DELETE:
+                        self._hl_labels = set()
+                        self.labelsDeleteRequested.emit({k})
+                    elif add:
+                        self.select_labels(self.sel_labels ^ {k})
+                    else:
+                        self.selected, old = set(), self.selected
+                        for j in old:
+                            self._style(j)
+                        self.select_labels({k})
+                elif self.tool == DELETE:
                     if i >= 0:
                         self.hover = -1
                         self._hl = set()
@@ -444,6 +552,9 @@ class DrawingView(QGraphicsView):
                     if not add:
                         self.clear_selection()
                 else:
+                    if not add and self.sel_labels:
+                        self.sel_labels = set()
+                        self.style_labels()
                     ids = self.expand(i, single)
                     if add:
                         self.select_ids(self.selected - ids if ids <= self.selected else self.selected | ids)
@@ -508,8 +619,11 @@ class DrawingView(QGraphicsView):
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
             self.clear_selection()
-        elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.selected:
-            self.deleteRequested.emit(set(self.selected))
+        elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and (self.selected or self.sel_labels):
+            if self.sel_labels:
+                self.labelsDeleteRequested.emit(set(self.sel_labels))
+            if self.selected:
+                self.deleteRequested.emit(set(self.selected))
         elif e.key() == Qt.Key_F:
             self.fit()
         elif e.key() == Qt.Key_A and e.modifiers() & Qt.ControlModifier:

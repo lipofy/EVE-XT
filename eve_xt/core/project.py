@@ -64,6 +64,7 @@ class Project:
         self.assignment: Dict[int, str] = {}     # manuelle Zuweisung Segment -> Gruppe
         self.parts_in_drawing = 1
         self.deleted: Set[int] = set()           # mit dem Werkzeug „Löschen“ entfernt
+        self.deleted_labels: Set[int] = set()    # gelöschte Beschriftungen (Text aus der Datei)
         self.forced: Set[int] = set()            # ausgeblendete Elemente, die doch geschnitten werden
         self.plate_sizes: List[tuple] = []       # Plattenformate (B, H) zum Erkennen der Materialkontur
         self.ignored: List[int] = []             # ausgeblendet (Hilfslinie/Fläche), aber anklickbar
@@ -465,8 +466,8 @@ class Project:
             groups=[asdict(g) for g in self.groups],
             assignment={str(k): v for k, v in self.assignment.items()},
             parts_in_drawing=self.parts_in_drawing, deleted=sorted(self.deleted),
-            forced=sorted(self.forced),
-            segment_count=len(self.drawing.segments),
+            forced=sorted(self.forced), deleted_labels=sorted(self.deleted_labels),
+            segment_count=len(self.drawing.segments), label_count=len(self.drawing.labels),
         )
 
     def apply_dict(self, d: dict) -> None:
@@ -484,5 +485,7 @@ class Project:
             self.assignment = {int(k): v for k, v in d.get("assignment", {}).items()}
             self.deleted = set(d.get("deleted", []))
             self.forced = set(d.get("forced", []))
+        if d.get("label_count") == len(self.drawing.labels):
+            self.deleted_labels = set(d.get("deleted_labels", []))
         self.parts_in_drawing = d.get("parts_in_drawing", 1)
         self.analyze()

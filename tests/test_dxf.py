@@ -160,3 +160,21 @@ def test_dxf_text_becomes_label(tmp_path):
     t, x, y, h, a = d.labels[0]
     assert (x, y, h) == (10, 20, 3.5)
     assert len(d.segments) == 4                      # Text wird nicht geschnitten
+
+
+def test_deleted_labels_saved_in_project(tmp_path):
+    import ezdxf
+    from eve_xt.core.importers import load_drawing
+    from eve_xt.core.project import Project
+    doc = ezdxf.new()
+    m = doc.modelspace()
+    m.add_lwpolyline([(0, 0), (100, 0), (100, 50), (0, 50)], close=True)
+    m.add_text("Flansch 1:1", dxfattribs={"height": 5, "insert": (0, -15)})
+    f = tmp_path / "t.dxf"
+    doc.saveas(f)
+    p = Project(load_drawing(str(f)))
+    assert len(p.drawing.labels) == 1
+    p.deleted_labels = {0}
+    q = Project(load_drawing(str(f)))
+    q.apply_dict(p.to_dict())
+    assert q.deleted_labels == {0}

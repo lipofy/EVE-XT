@@ -121,3 +121,7 @@ getestet), `eve_xt/ui` (PySide6-Oberfläche). Plan und offene Punkte: [PLAN.md](
 Preis (EK, Faktor, Bestellmenge); „Erweitert“ zusätzlich Zeiten, Abstandsvorschläge und alle aufklappbaren Bereiche.
 Die Wahl wird gespeichert. Erklärungen stehen als Hover-Text an Beschriftungen und Feldern.
 **Schriftgröße:** Einstellungen → Preise & Zeiten → Schriftgröße (7–20 pt, Standard 10 pt).
+
+**Beschriftung aus der Datei (ab 0.6.2):** Text, der in DXF/PDF/SVG als Text steht (z.B. „Flansch 100x50 M 1:1“),
+wird nie geschnitten, lässt sich aber anklicken, mit dem Rahmen markieren und mit Entf, „Markierte löschen“
+oder dem Radiergummi entfernen (Strg+Z macht es rückgängig; wird in der .grue gespeichert).
