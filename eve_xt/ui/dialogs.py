@@ -240,9 +240,9 @@ class SettingsDialog(QDialog):
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
+        lay.addWidget(tabs)
         lay.addWidget(bb)
         apply_tips(self)
-        lay.addWidget(bb)
 
     def _add_excel(self):
         f, _ = QFileDialog.getOpenFileName(self, "Excel-Schneidparameter", "",
